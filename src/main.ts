@@ -8,6 +8,7 @@ import {
   loadDiagnostics,
   detectSourceRoot,
   csvHeader,
+  exportResults,
   parseResults,
   goLimits,
   noUsage,
@@ -359,11 +360,7 @@ ipcMain.handle('save', async (_event, format: string) => {
   if (!filePath) return
 
   if (format === 'json') {
-    const exported = {
-      schemaVersion: 2,
-      usage,
-      rows: rows.map(({ snippet, ...row }) => row),
-    }
+    const exported = exportResults(rows, usage)
     await writeFile(filePath, JSON.stringify(exported, null, 2) + '\n', 'utf8')
     return
   }
