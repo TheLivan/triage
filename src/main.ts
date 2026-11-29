@@ -27,7 +27,7 @@ const diagnostics = loadDiagnostics(appRoot)
 let window: BrowserWindow
 let report: string | undefined
 let root: string | undefined
-let models: string[] = []
+let models = new Map<string, string[]>()
 let rows: Row[] = []
 let usage = noUsage
 const prices = new Map<string, Price>()
@@ -49,7 +49,7 @@ const percent = (cost: number, limit: number) =>
 
 function usageText(total: Usage, model: string): string {
   const text = `Tokens: ${tokens(total.input + total.cacheRead + total.cacheWrite)} in / ${tokens(total.output)} out`
-  const price = prices.get(model.split('#')[0])
+  const price = prices.get(model)
   if (!price) return text
   const cost = usageCost(total, price)
   const go = model.startsWith('opencode-go/')
@@ -66,7 +66,7 @@ async function confirmEstimate(
   const estimate = addUsage(noUsage, usage, total / billed)
   const sum =
     estimate.input + estimate.output + estimate.cacheRead + estimate.cacheWrite
-  const price = prices.get(model.split('#')[0])
+  const price = prices.get(model)
   let cost =
     'Cost unknown: this model is billed by a plan whose limit OpenCode does not report.'
   if (!sum) cost = 'Usage unknown: OpenCode reported no tokens for the probe.'
@@ -145,7 +145,7 @@ ipcMain.handle('models', async () => {
       output
         .split(/\r?\n/)
         .map((line) => line.trim())
-        .filter((line) => /^[^/\s]+\/[^\s]+$/.test(line)),
+        .filter((line) => /^[^/#\s]+\/[^#\s]+$/.test(line)),
     ),
   ]
   const variants = new Map<string, string[]>()
@@ -173,25 +173,34 @@ ipcMain.handle('models', async () => {
           cacheWrite: price.cache?.write ?? 0,
         })
       }
-      const fast = ['none', 'low'].filter((name) =>
-        modelVariants?.some((variant) => variant.id === name),
-      )
-      if (fast.length) variants.set(`${providerID}/${id}`, fast)
+      if (Array.isArray(modelVariants)) {
+        const names = modelVariants
+          .map((variant) => variant?.id)
+          .filter((name) => typeof name === 'string' && /^[^#\s]+$/.test(name))
+        variants.set(`${providerID}/${id}`, [...new Set(names)])
+      }
     }
   } catch {}
-  models = base.flatMap((id) => [
-    id,
-    ...(variants.get(id) ?? []).map((name) => `${id}#${name}`),
-  ])
-  return models
+  models = new Map(base.map((id) => [id, variants.get(id) ?? []]))
+  return Object.fromEntries(models)
 })
 
 ipcMain.handle(
   'start',
-  async (_event, model: string, concurrency: number, maxLevel: number) => {
+  async (
+    _event,
+    model: string,
+    effort: string,
+    concurrency: number,
+    maxLevel: number,
+  ) => {
     if (run) throw new Error('Triage is already running.')
     if (!report || !root) throw new Error('Choose a report and project root.')
-    if (!models.includes(model)) throw new Error('Choose an available model.')
+    const variants = models.get(model)
+    if (!variants) throw new Error('Choose an available model.')
+    if (effort !== '' && !variants.includes(effort))
+      throw new Error('Choose an available effort for this model.')
+    const modelArg = effort ? `${model}#${effort}` : model
     if (
       !Number.isSafeInteger(concurrency) ||
       concurrency < 1 ||
@@ -269,7 +278,7 @@ ipcMain.handle(
         let answers
         try {
           answers = batchable
-            ? await triageBatch(appRoot, model, batch, signal, onUsage)
+            ? await triageBatch(appRoot, modelArg, batch, signal, onUsage)
             : new Map()
         } catch (error) {
           for (const { id } of batch) fail(id, error)
@@ -282,7 +291,13 @@ ipcMain.handle(
           if (signal.aborted) return
           if (answers.has(id)) continue
           try {
-            const answer = await triage(appRoot, model, prompt, signal, onUsage)
+            const answer = await triage(
+              appRoot,
+              modelArg,
+              prompt,
+              signal,
+              onUsage,
+            )
             if (!signal.aborted) updateRow(id, { status: 'done', answer })
           } catch (error) {
             fail(id, error)

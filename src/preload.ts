@@ -9,8 +9,13 @@ export type TriageApi = {
   context: (index: number) => Promise<string | undefined>
   onTheme: (listener: () => void) => void
   openRoot: () => Promise<string | undefined>
-  models: () => Promise<string[]>
-  start: (model: string, concurrency: number, maxLevel: number) => Promise<void>
+  models: () => Promise<Record<string, string[]>>
+  start: (
+    model: string,
+    effort: string,
+    concurrency: number,
+    maxLevel: number,
+  ) => Promise<void>
   stop: () => void
   onUpdate: (listener: (update: RunUpdate) => void) => void
   save: (format: 'csv' | 'json') => Promise<void>
@@ -24,8 +29,8 @@ contextBridge.exposeInMainWorld('triage', {
   },
   openRoot: () => ipcRenderer.invoke('open-root'),
   models: () => ipcRenderer.invoke('models'),
-  start: (model, concurrency, maxLevel) =>
-    ipcRenderer.invoke('start', model, concurrency, maxLevel),
+  start: (model, effort, concurrency, maxLevel) =>
+    ipcRenderer.invoke('start', model, effort, concurrency, maxLevel),
   stop: () => ipcRenderer.send('stop'),
   onUpdate: (listener) => {
     ipcRenderer.on('update', (_event, update: RunUpdate) => listener(update))

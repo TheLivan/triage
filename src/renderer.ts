@@ -11,10 +11,12 @@ const openRoot = document.querySelector<HTMLButtonElement>('#open-root')!
 const reportPath = document.querySelector('#report-path')!
 const rootPath = document.querySelector('#root-path')!
 const model = document.querySelector<HTMLSelectElement>('#model')!
+const effort = document.querySelector<HTMLSelectElement>('#effort')!
 const modelSettings =
   document.querySelector<HTMLDialogElement>('#model-settings')!
 const modelOptions = document.querySelector<HTMLDivElement>('#model-options')!
 let availableModels: string[] = []
+let efforts: Record<string, string[]> = {}
 let hiddenModels = new Set(
   (localStorage.getItem('hiddenModels') || '').split('\n').filter(Boolean),
 )
@@ -108,6 +110,7 @@ function controls() {
   document.querySelector<HTMLElement>('.workspace')!.hidden = !opened
   byId('result-tools').hidden = !rows.length
   byId('advanced').hidden = byId('model-label').hidden = openRoot.hidden = saved
+  byId('effort-label').hidden = saved
   start.hidden = saved || busy || !rootPath.textContent
   stopButton.hidden = count.hidden = progress.hidden = !busy
   start.disabled =
@@ -116,6 +119,7 @@ function controls() {
   openRoot.disabled = busy || dialogOpen
   concurrency.disabled = maxLevel.disabled = busy
   model.disabled = busy || !availableModels.length
+  effort.disabled = busy || effort.options.length < 2
   exportFormat.hidden = !saved && !rows.some((row) => row.status !== 'pending')
   exportFormat.disabled = dialogOpen
 }
@@ -417,8 +421,14 @@ model.onchange = () => {
   if (model.value === 'manage') {
     updateModelList()
     manageModels()
-  } else localStorage.setItem('model', model.value)
+  } else {
+    localStorage.setItem('model', model.value)
+    updateEffortList()
+    controls()
+  }
 }
+effort.onchange = () =>
+  localStorage.setItem(`effort:${model.value}`, effort.value)
 for (const chip of chips) {
   chip.onclick = () => {
     verdictFilter = chip.dataset.verdict!
@@ -501,7 +511,12 @@ start.onclick = async () => {
   controls()
   try {
     await action(() =>
-      api.start(model.value, concurrency.valueAsNumber, Number(maxLevel.value)),
+      api.start(
+        model.value,
+        effort.value,
+        concurrency.valueAsNumber,
+        Number(maxLevel.value),
+      ),
     )
     phase = error.textContent ? 'idle' : 'finished'
   } finally {
@@ -526,15 +541,34 @@ api.onTheme(() => {
   applyTheme(dark)
 })
 
+function updateEffortList() {
+  const variants = efforts[model.value] ?? []
+  effort.replaceChildren(
+    new Option('Default', ''),
+    ...variants.map((name) => new Option(name, name)),
+  )
+  const preferred = localStorage.getItem(`effort:${model.value}`)
+  if (preferred && variants.includes(preferred)) effort.value = preferred
+}
+
 function updateModelList() {
   const visibleModels = availableModels.filter(
     (name) => !hiddenModels.has(name),
   )
-  const preferred = localStorage.getItem('model')
+  const [preferred, legacyEffort] = (localStorage.getItem('model') ?? '').split(
+    '#',
+  )
   model.replaceChildren(...visibleModels.map((name) => new Option(name, name)))
   if (!visibleModels.length) model.add(new Option('No visible models', ''))
-  if (preferred && visibleModels.includes(preferred)) model.value = preferred
+  if (visibleModels.includes(preferred)) {
+    model.value = preferred
+    if (legacyEffort) {
+      localStorage.setItem(`effort:${preferred}`, legacyEffort)
+      localStorage.setItem('model', preferred)
+    }
+  }
   model.add(new Option('Manage models…', 'manage'))
+  updateEffortList()
   controls()
 }
 
@@ -609,7 +643,8 @@ async function loadModels() {
   if (loadingModels) return
   loadingModels = true
   try {
-    availableModels = await api.models()
+    efforts = await api.models()
+    availableModels = Object.keys(efforts)
     if (!availableModels.length) throw new Error('OpenCode returned no models.')
     updateModelList()
   } catch (failure) {
