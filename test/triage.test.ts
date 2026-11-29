@@ -16,8 +16,10 @@ import {
   buildBatchPrompt,
   buildPrompt,
   loadDiagnostics,
+  exportResults,
   eventError,
   noUsage,
+  schemaVersion,
   usageCost,
   usageOf,
   parseAnswer,
@@ -29,6 +31,7 @@ import {
   sourcePath,
   sourceSnippet,
   triage,
+  type Row,
 } from '../src/triage.ts'
 
 const diagnostics = loadDiagnostics(join(import.meta.dirname, '..'))
@@ -550,27 +553,73 @@ test('accepts the note verdict and rejects unknown schema versions', () => {
     reason: 'The zero term is kept for symmetry at a.java:2.',
   }
   const data = {
-    schemaVersion: 2,
+    schemaVersion,
     rows: [{ ...warning, status: 'done', answer }],
     usage: noUsage,
   }
-  assert.deepEqual(parseResults(JSON.stringify(data), false).rows[0].answer, {
-    ...answer,
-    verdict: 'note',
-    confidence: 'medium',
-  })
+  assert.deepEqual(
+    parseResults(JSON.stringify(data), false).rows[0].answer,
+    answer,
+  )
   assert.throws(
     () =>
       parseResults(
-        JSON.stringify({ ...data, schemaVersion: 3, rows: data.rows }),
+        JSON.stringify({ ...data, schemaVersion: schemaVersion + 1 }),
         false,
       ),
-    /schema version 3/,
+    new RegExp(`schema version ${schemaVersion + 1}`),
   )
   assert.throws(
-    () => parseResults(JSON.stringify({ ...data, schemaVersion: '2' }), false),
+    () =>
+      parseResults(JSON.stringify({ schemaVersion: schemaVersion + 1 }), false),
+    new RegExp(`schema version ${schemaVersion + 1}`),
+  )
+  assert.throws(
+    () =>
+      parseResults(
+        JSON.stringify({ ...data, schemaVersion: String(schemaVersion) }),
+        false,
+      ),
     /schema version/,
   )
+})
+
+test('round-trips the JSON export', () => {
+  const warning = {
+    code: 'V6048',
+    level: 2,
+    message: 'Check',
+    file: 'a.java',
+    line: 2,
+    positions: [{ file: 'a.java', line: 2 }],
+  }
+  const answer = {
+    verdict: 'note',
+    confidence: 'high',
+    reason: 'Intended.',
+  } as const
+  const rows: Row[] = [
+    { ...warning, status: 'done', answer, snippet: '>> 2 | int x = 0;' },
+    {
+      ...warning,
+      line: 3,
+      positions: [{ file: 'a.java', line: 3 }],
+      status: 'error',
+      error: 'Failed.',
+    },
+  ]
+  const usage = { ...noUsage, input: 10 }
+  const text = JSON.stringify(exportResults(rows, usage), null, 2) + '\n'
+  const saved = JSON.parse(text)
+  assert.equal(saved.schemaVersion, schemaVersion)
+  assert.equal(Object.hasOwn(saved.rows[0], 'snippet'), false)
+  const imported = parseResults(text, false)
+  assert.deepEqual(imported.usage, usage)
+  assert.equal(imported.rows.length, 2)
+  assert.equal(imported.rows[0].status, 'done')
+  assert.deepEqual(imported.rows[0].answer, answer)
+  assert.equal(imported.rows[1].status, 'error')
+  assert.equal(imported.rows[1].error, 'Failed.')
 })
 
 test('opens legacy CSV with quoted multiline reasons and drive-letter paths', () => {

@@ -14,6 +14,7 @@ import { readFileSync } from 'node:fs'
 
 export const verdicts = ['bug', 'false_positive', 'note', 'unsure'] as const
 const confidences = ['low', 'medium', 'high'] as const
+export const schemaVersion = 2
 
 export type Answer = {
   verdict: (typeof verdicts)[number]
@@ -140,13 +141,14 @@ export function parseResults(
   const data = object(
     csv ? { rows: csvRows(text), usage: noUsage } : JSON.parse(text),
   )
+  const savedVersion = data.schemaVersion
+  // Keep older versions readable when a new schema version lands.
+  if (savedVersion !== undefined && savedVersion !== schemaVersion)
+    throw new Error(
+      `Unsupported saved results schema version ${String(savedVersion)}: this app reads version ${schemaVersion} and unversioned exports.`,
+    )
   if (!Array.isArray(data.rows))
     throw new Error('Expected an exported results file with a rows array.')
-  const { schemaVersion } = data
-  if (schemaVersion !== undefined && schemaVersion !== 2)
-    throw new Error(
-      `Unsupported saved results schema version ${String(schemaVersion)}: this app reads version 2 and unversioned exports.`,
-    )
   const usage = { ...noUsage }
   for (const key of Object.keys(usage) as (keyof Usage)[]) {
     const value = object(data.usage)[key] ?? 0
@@ -175,6 +177,14 @@ export function parseResults(
     }
   })
   return { rows, usage }
+}
+
+export function exportResults(rows: readonly Row[], usage: Usage) {
+  return {
+    schemaVersion,
+    usage,
+    rows: rows.map(({ snippet, ...row }) => row),
+  }
 }
 
 function inside(root: string, target: string): boolean {
