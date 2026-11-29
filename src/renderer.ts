@@ -73,6 +73,7 @@ const verdictExplanations: Record<string, string> = {
   bug: 'Likely a real defect: the model found an input or a state in which this code misbehaves.',
   false_positive:
     'Likely a false positive: the model found a reason this warning does not apply to the code.',
+  note: 'A remark: the model found the analyzer right, and the cited lines show the described behavior is correct. Whether to keep the code as is is the owner\u2019s call.',
   unsure:
     'Not enough context to decide: the model could not confirm or rule out a real defect.',
 }

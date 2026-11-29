@@ -89,6 +89,12 @@ test('validates plain and fenced answers', () => {
     () => parseAnswer(JSON.stringify({ ...answer, verdict: 'wont_fix' })),
     /invalid verdict/,
   )
+  assert.deepEqual(
+    parseAnswer(
+      JSON.stringify({ ...answer, verdict: 'note', reason: 'Intended.' }),
+    ),
+    { ...answer, verdict: 'note', reason: 'Intended.' },
+  )
   assert.throws(
     () => parseAnswer(JSON.stringify({ ...answer, confidence: 'certain' })),
     /invalid confidence/,
@@ -489,6 +495,44 @@ test('opens saved JSON results and freezes unfinished rows', () => {
   assert.throws(() => parseResults('{"warnings":[]}', false))
 })
 
+test('accepts the note verdict and rejects unknown schema versions', () => {
+  const warning = {
+    code: 'V6048',
+    level: 3,
+    message: 'Check',
+    file: 'a.java',
+    line: 2,
+    positions: [{ file: 'a.java', line: 2 }],
+  }
+  const answer = {
+    verdict: 'note',
+    confidence: 'medium',
+    reason: 'The zero term is kept for symmetry at a.java:2.',
+  }
+  const data = {
+    schemaVersion: 2,
+    rows: [{ ...warning, status: 'done', answer }],
+    usage: noUsage,
+  }
+  assert.deepEqual(parseResults(JSON.stringify(data), false).rows[0].answer, {
+    ...answer,
+    verdict: 'note',
+    confidence: 'medium',
+  })
+  assert.throws(
+    () =>
+      parseResults(
+        JSON.stringify({ ...data, schemaVersion: 3, rows: data.rows }),
+        false,
+      ),
+    /schema version 3/,
+  )
+  assert.throws(
+    () => parseResults(JSON.stringify({ ...data, schemaVersion: '2' }), false),
+    /schema version/,
+  )
+})
+
 test('opens legacy CSV with quoted multiline reasons and drive-letter paths', () => {
   const record =
     '"V2","2","C:/src/a.cpp:42","Check, again","unsure","low","Missing ""x"".\r\nMore.","done"'
@@ -498,4 +542,11 @@ test('opens legacy CSV with quoted multiline reasons and drive-letter paths', ()
   assert.equal(rows[0].answer?.reason, 'Missing "x".\r\nMore.')
   assert.equal(parseResults(csvHeader + '\n', true).rows.length, 0)
   assert.throws(() => parseResults(csvHeader + '\n"unfinished', true))
+  const note =
+    '"V3","3","C:/src/b.java:7","Check","note","high","Intended.","done"'
+  assert.equal(
+    parseResults(csvHeader + '\r\n' + note + '\r\n', true).rows[0].answer
+      ?.verdict,
+    'note',
+  )
 })
