@@ -5,7 +5,9 @@ export type RunUpdate =
   { rows: Row[] } | { index: number; row: Row } | { usage: string }
 
 export type TriageApi = {
-  openReport: (saved: boolean) => Promise<string | undefined>
+  openReport: (
+    saved: boolean,
+  ) => Promise<{ path: string; root?: string } | undefined>
   context: (index: number) => Promise<string | undefined>
   onTheme: (listener: () => void) => void
   openRoot: () => Promise<string | undefined>

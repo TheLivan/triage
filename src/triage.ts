@@ -182,6 +182,33 @@ function inside(root: string, target: string): boolean {
   return path !== '..' && !path.startsWith('..' + sep) && !isAbsolute(path)
 }
 
+export async function detectSourceRoot(report: string, warnings: Warning[]) {
+  const files = new Set<string>()
+  let common: string | undefined
+  for (const { positions } of warnings) {
+    for (const { file } of positions) {
+      if (files.has(file)) continue
+      files.add(file)
+      if (!isAbsolute(file)) continue
+      common ??= dirname(resolve(file))
+      while (!inside(common, file)) {
+        const parent = dirname(common)
+        if (parent === common) return
+        common = parent
+      }
+    }
+  }
+  if (!files.size) return
+  const root = common ?? dirname(report)
+  if (dirname(root) === root) return
+  try {
+    for (const file of files) await sourcePath(root, file)
+    return root
+  } catch {
+    return undefined
+  }
+}
+
 export async function sourcePath(root: string, file: string): Promise<string> {
   const requestedRoot = resolve(root)
   const actualRoot = await realpath(requestedRoot)

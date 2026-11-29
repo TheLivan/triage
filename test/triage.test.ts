@@ -24,6 +24,7 @@ import {
   parseBatchAnswer,
   parseReport,
   parseResults,
+  detectSourceRoot,
   csvHeader,
   sourcePath,
   sourceSnippet,
@@ -221,6 +222,45 @@ test('keeps valid batch answers and ignores invalid elements and ids', () => {
     { ...batchAnswer, id: 7 },
   ])
   assert.deepEqual(parseBatchAnswer(invalidFirst, [7]), new Map())
+})
+
+test('detects a local source root from all report positions', async (t) => {
+  const temp = await mkdtemp(join(tmpdir(), 'triage-root-'))
+  t.after(() => rm(temp, { recursive: true, force: true }))
+  const project = join(temp, 'project')
+  const first = join(project, 'src', 'one.cpp')
+  const second = join(project, 'tests', 'two.cpp')
+  for (const dir of ['src', 'tests'])
+    await mkdir(join(project, dir), { recursive: true })
+  for (const file of [first, second]) await writeFile(file, '')
+  const detect = (report: string, ...files: string[]) =>
+    detectSourceRoot(
+      report,
+      parseReport(
+        JSON.stringify({
+          warnings: [
+            {
+              code: 'V501',
+              level: 1,
+              message: 'Example',
+              positions: files.map((file) => ({ file, line: 1 })),
+            },
+          ],
+        }),
+      ),
+    )
+  const report = join(temp, 'report.json')
+  assert.equal(await detect(report, first, second), project)
+  assert.equal(
+    await detect(
+      join(project, 'report.json'),
+      '|?|/src/one.cpp',
+      'tests/two.cpp',
+    ),
+    project,
+  )
+  assert.equal(await detect(report, first, second + '.missing'), undefined)
+  assert.equal(await detect(report), undefined)
 })
 
 test('guards source paths and builds a marked snippet', async (t) => {
