@@ -12,7 +12,7 @@ import {
 import { promisify } from 'node:util'
 import { readFileSync } from 'node:fs'
 
-export const verdicts = ['bug', 'false_positive', 'unsure'] as const
+export const verdicts = ['bug', 'false_positive', 'note', 'unsure'] as const
 const confidences = ['low', 'medium', 'high'] as const
 
 export type Answer = {
@@ -137,11 +137,16 @@ export function parseResults(
   csv: boolean,
 ): { rows: Row[]; usage: Usage } {
   text = text.replace(/^\uFEFF/, '')
-  const data = csv
-    ? { rows: csvRows(text), usage: noUsage }
-    : object(JSON.parse(text))
+  const data = object(
+    csv ? { rows: csvRows(text), usage: noUsage } : JSON.parse(text),
+  )
   if (!Array.isArray(data.rows))
     throw new Error('Expected an exported results file with a rows array.')
+  const { schemaVersion } = data
+  if (schemaVersion !== undefined && schemaVersion !== 2)
+    throw new Error(
+      `Unsupported saved results schema version ${String(schemaVersion)}: this app reads version 2 and unversioned exports.`,
+    )
   const usage = { ...noUsage }
   for (const key of Object.keys(usage) as (keyof Usage)[]) {
     const value = object(data.usage)[key] ?? 0
