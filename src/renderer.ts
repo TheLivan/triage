@@ -399,14 +399,14 @@ for (const button of openFiles) {
     choose(async () => {
       button.closest('details')?.removeAttribute('open')
       const openSaved = button.dataset.open === 'saved'
-      const path = await api.openReport(openSaved)
-      if (!path) return
+      const opened = await api.openReport(openSaved)
+      if (!opened) return
       saved = openSaved
       verdictFilter = ''
       phase = 'idle'
       selected = -1
-      showPath(reportPath, path)
-      showPath(rootPath)
+      showPath(reportPath, opened.path)
+      showPath(rootPath, opened.root)
       if (!saved && !availableModels.length) void loadModels()
     })
 }

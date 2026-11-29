@@ -6,6 +6,7 @@ import {
   addUsage,
   buildPrompt,
   loadDiagnostics,
+  detectSourceRoot,
   csvHeader,
   parseResults,
   goLimits,
@@ -106,18 +107,20 @@ ipcMain.handle('open-report', async (_event, saved: boolean) => {
     rows = imported.rows
     usage = imported.usage
     warnings = []
+    root = undefined
     report = undefined
     window.webContents.send('update', { rows })
     window.webContents.send('update', {
       usage: Object.values(usage).some(Boolean) ? usageText(usage, '') : '',
     })
   } else {
-    warnings = parseReport(text)
+    const parsed = parseReport(text)
+    root = await detectSourceRoot(path, parsed)
+    warnings = parsed
     report = path
     previewReport()
   }
-  root = undefined
-  return path
+  return { path, root }
 })
 
 ipcMain.handle('open-root', async () => {
