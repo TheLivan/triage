@@ -63,6 +63,16 @@ lines.on('line', (line) => {
         require('node:fs').closeSync(1)
         return
       }
+      if (input === 'post-turn') {
+        return process.stdout.write(
+          frame(chunk(sessionId, 'turn answer')) +
+          frame({ id, result: { stopReason: 'end_turn' } }) +
+          frame(chunk(sessionId, 'unexpected late update')) +
+          frame({ method: 'session/update', params: {
+            sessionId, update: { sessionUpdate: 'usage_update', cost: { amount: 99, currency: 'USD' } },
+          } })
+        )
+      }
       if (input === 'invalid') return process.stdout.write('invalid stdout\n')
       if (input === 'auth') return send({ id, error: { code: -32000, message: 'auth_required' } })
       if (input === 'default') {
@@ -187,6 +197,14 @@ test('usage display labels partial data and retains a reported zero', () => {
     usageText(undefined),
     'Token estimate unavailable · Cost estimate unavailable',
   )
+})
+
+test('ACP freezes streamed text and cost on the prompt response frame', async (t) => {
+  const { client, signal } = await mock(t)
+  const costs: unknown[] = []
+  const request = client.request('', '', (cost) => costs.push(cost))
+  assert.equal(await request('post-turn', signal, () => {}), 'turn answer')
+  assert.deepEqual(costs, [undefined])
 })
 
 test('ACP uses defaults and validates an answer with no usage data', async (t) => {
