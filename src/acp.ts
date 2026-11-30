@@ -176,6 +176,7 @@ export async function connectAgent(agent: string, signal: AbortSignal) {
 }
 
 export class AcpClient {
+  private supportsClose = false
   private nextId = 0
   private failure?: Error
   private pending = new Map<
@@ -324,10 +325,13 @@ export class AcpClient {
         object(data).code === 'auth_required' ||
         /auth_required|cursor_login/i.test(detail)
       this.pending.get(id)?.(
-        new Error(
-          auth && this.login
-            ? `Authentication required. ${this.login}`
-            : detail.slice(0, 500),
+        Object.assign(
+          new Error(
+            auth && this.login
+              ? `Authentication required. ${this.login}`
+              : detail.slice(0, 500),
+          ),
+          { code },
         ),
       )
       return
@@ -429,6 +433,11 @@ export class AcpClient {
       })
       if (result.protocolVersion !== 1)
         throw new Error('Agent does not support ACP v1.')
+      const { close } = object(
+        object(result.agentCapabilities).sessionCapabilities,
+      )
+      this.supportsClose =
+        !!close && typeof close === 'object' && !Array.isArray(close)
       signal.throwIfAborted()
       if (
         this.authMethod &&
@@ -492,6 +501,16 @@ export class AcpClient {
       return await work(sessionId, session)
     } finally {
       this.sessions.delete(sessionId)
+      if (this.supportsClose && !signal.aborted && !this.failure) {
+        try {
+          await this.call('session/close', { sessionId })
+        } catch (error) {
+          if (object(error).code !== -32002)
+            this.close(
+              new Error('Could not release ACP session.', { cause: error }),
+            )
+        }
+      }
     }
   }
 
