@@ -45,7 +45,7 @@ jobs:
             app_dir="$dist/resources/app"
           fi
           mkdir -p "$app_dir"
-          cp -R build package.json index.html icon.png DIAGNOSTICS.md opencode.json LICENSE "$app_dir/"
+          cp -R build package.json index.html icon.png DIAGNOSTICS.md LICENSE "$app_dir/"
 
           case "$RUNNER_OS" in
             macOS)

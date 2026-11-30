@@ -11,16 +11,12 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import {
-  addUsage,
   buildBatchPrompt,
   buildPrompt,
   loadDiagnostics,
   exportResults,
-  eventError,
   noUsage,
   schemaVersion,
-  usageCost,
-  usageOf,
   parseAnswer,
   parseBatchAnswer,
   parseReport,
@@ -389,67 +385,6 @@ test('adds short snippets for related positions and skips unreadable ones', asyn
     /Related position: missing\.cpp:2 \(source unavailable\)/,
   )
   assert.equal(snippet.match(/^>>/gm)?.length, 3)
-})
-
-test('extracts opencode error events from JSONL', () => {
-  assert.equal(eventError('{"type":"text","part":{"text":"x"}}\n'), undefined)
-  assert.equal(
-    eventError(
-      'noise\n{"type":"error","error":{"message":"Model unavailable: a/b"}}\n',
-    ),
-    'Model unavailable: a/b',
-  )
-  assert.equal(
-    eventError('{"type":"error","error":{"data":{"message":"402 quota"}}}'),
-    '402 quota',
-  )
-})
-
-test('sums usage across step_finish events and prices it', () => {
-  const step = (
-    input: number,
-    output: number,
-    reasoning: number,
-    read: number,
-  ) =>
-    JSON.stringify({
-      type: 'step_finish',
-      part: { tokens: { input, output, reasoning, cache: { read, write: 0 } } },
-    })
-  const usage = usageOf(
-    [
-      step(1000, 100, 50, 200),
-      '{"type":"text","part":{"text":"x"}}',
-      step(500, 10, 0, 0),
-      'noise',
-    ].join('\n'),
-  )
-  assert.deepEqual(usage, {
-    input: 1500,
-    output: 160,
-    cacheRead: 200,
-    cacheWrite: 0,
-  })
-  assert.deepEqual(usageOf(''), noUsage)
-  const price = { input: 0.15, output: 0.6, cacheRead: 0.003, cacheWrite: 0 }
-  assert.equal(
-    usageCost(
-      {
-        input: 1_000_000,
-        output: 1_000_000,
-        cacheRead: 1_000_000,
-        cacheWrite: 0,
-      },
-      price,
-    ),
-    0.753,
-  )
-  assert.deepEqual(addUsage(noUsage, usage, 812 / 5), {
-    input: 1500 * 162.4,
-    output: 160 * 162.4,
-    cacheRead: 200 * 162.4,
-    cacheWrite: 0,
-  })
 })
 
 test('opens saved JSON results and freezes unfinished rows', () => {
