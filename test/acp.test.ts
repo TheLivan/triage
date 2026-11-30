@@ -24,6 +24,7 @@ const effort = (value) => config('effort-id', 'thought_level', value, ['low', 'h
 let next = 0
 const prompts = new Map()
 let permissions = 0
+let lastClosed = 0
 lines.on('line', (line) => {
   const { id, method, params, result: response, error } = JSON.parse(line)
   switch (method) {
@@ -31,13 +32,20 @@ lines.on('line', (line) => {
       assert.equal(params.protocolVersion, 1)
       assert.equal(params.clientCapabilities.terminal, false)
       assert.deepEqual(params.clientCapabilities.fs, { readTextFile: false, writeTextFile: false })
-      result(id, { protocolVersion: 1, authMethods: process.argv[1] === 'cursor' ? [{ id: 'cursor_login' }] : [] })
+      result(id, { protocolVersion: 1, agentCapabilities: process.argv[1] === 'close' ? { sessionCapabilities: { close: {} } } : {}, authMethods: process.argv[1] === 'cursor' ? [{ id: 'cursor_login' }] : [] })
       break
     case 'authenticate':
       assert.equal(params.methodId, 'cursor_login')
       send({ id, error: { code: -32000, message: 'auth_required' } })
       break
+    case 'session/close':
+      assert.equal(process.argv[1], 'close')
+      assert.equal(params.sessionId, String(++lastClosed))
+      if (lastClosed === 1) send({ id, error: { code: -32002, message: 'Unknown session' } })
+      else result(id, {})
+      break
     case 'session/new':
+      if (process.argv[1] === 'close') assert.equal(next, lastClosed)
       assert.deepEqual(params.mcpServers, [])
       if (process.argv[1] === 'slow-cancel') assert.equal(prompts.size, 0)
       if (process.argv[1] === 'paused-stdin' && next === 1) {
@@ -180,6 +188,17 @@ async function mock(t: TestContext, mode = '') {
   await client.initialize(controller.signal)
   return { child, client, closed, controller, signal: controller.signal }
 }
+
+test('ACP releases completed and failed sessions when supported', async (t) => {
+  const { client, signal } = await mock(t, 'close')
+  await client.options('', signal)
+  const request = client.request('', '', () => {})
+  await assert.rejects(
+    request('auth', signal, () => {}),
+    /Authentication required/,
+  )
+  assert.match(await request('default', signal, () => {}), /"note"/)
+})
 
 test('ACP routes interleaved sessions and denies inbound requests', async (t) => {
   const { client, signal } = await mock(t)
