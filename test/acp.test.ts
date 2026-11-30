@@ -1,0 +1,233 @@
+import assert from 'node:assert/strict'
+import { spawn } from 'node:child_process'
+import { once } from 'node:events'
+import { test, type TestContext } from 'node:test'
+import { AcpClient } from '../src/acp.ts'
+import { parseAnswer } from '../src/triage.ts'
+
+const fixture = String.raw`
+const assert = require('node:assert/strict')
+const lines = require('node:readline').createInterface({ input: process.stdin })
+const frame = (message) => JSON.stringify({ jsonrpc: '2.0', ...message }) + '\n'
+const send = (message) => process.stdout.write(frame(message))
+const result = (id, result) => send({ id, result })
+const update = (sessionId, update) => send({ method: 'session/update', params: { sessionId, update } })
+const chunk = (sessionId, text) => ({ method: 'session/update', params: { sessionId, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } } } })
+const text = (id, value) => send(chunk(id, value))
+const cost = (id, amount) => update(id, { sessionUpdate: 'usage_update', cost: { currency: 'USD', amount } })
+const config = (id, category, currentValue, values) => ({
+  id, category, currentValue, type: 'select', options: values.map((value) => ({ value, name: value })),
+})
+const model = (value) => config('model-id', 'model', value, ['fast', 'slow'])
+const effort = (value) => config('effort-id', 'thought_level', value, ['low', 'high'])
+let next = 0
+const prompts = new Map()
+let permissions = 0
+lines.on('line', (line) => {
+  const { id, method, params, result: response, error } = JSON.parse(line)
+  switch (method) {
+    case 'initialize':
+      assert.equal(params.protocolVersion, 1)
+      assert.equal(params.clientCapabilities.terminal, false)
+      assert.deepEqual(params.clientCapabilities.fs, { readTextFile: false, writeTextFile: false })
+      result(id, { protocolVersion: 1 })
+      break
+    case 'session/new':
+      assert.deepEqual(params.mcpServers, [])
+      result(id, { sessionId: String(++next), configOptions: process.argv[1] === 'defaults' ? [] : [model('fast')] })
+      break
+    case 'session/set_config_option': {
+      const options = [model('slow'), effort(params.configId === 'effort-id' ? params.value : 'low')]
+      update(params.sessionId, { sessionUpdate: 'config_option_update', configOptions: options })
+      result(id, { configOptions: options })
+      break
+    }
+    case 'session/prompt': {
+      const { sessionId, prompt } = params
+      assert.match(prompt[0].text, /false_positive/)
+      const input = prompt[0].text.split('\n').at(-1)
+      if (input === 'exit') process.exit(7)
+      if (input === 'invalid') return process.stdout.write('invalid stdout\n')
+      if (input === 'auth') return send({ id, error: { code: -32000, message: 'auth_required' } })
+      if (input === 'default') {
+        text(sessionId, '{"verdict":"note","confidence":"high","reason":"a.cpp:2 is valid."}')
+        return result(id, { stopReason: 'end_turn' })
+      }
+      prompts.set(sessionId, { id, input })
+      if (input === 'hang' || input === 'timeout') {
+        text(sessionId, 'working')
+        send({ id: 'started', method: 'test/started' })
+        return
+      }
+      if (prompts.size !== 2) return
+      send({ id: 'permission', method: 'session/request_permission', params: { sessionId } })
+      send({ id: 100, method: 'terminal/create', params: { sessionId } })
+      break
+    }
+    case 'session/cancel': {
+      const { sessionId } = params
+      const pending = prompts.get(sessionId)
+      if (process.argv[1] === 'ignore-cancel') return
+      assert.ok(pending)
+      prompts.delete(sessionId)
+      text(sessionId, 'ignored late update')
+      result(pending.id, { stopReason: 'cancelled' })
+      break
+    }
+    default:
+      if (id === 'started') {
+        assert.equal(error.code, -32601)
+        return
+      }
+      if (id === 'permission') assert.deepEqual(response, { outcome: { outcome: 'cancelled' } })
+      if (id === 100) assert.equal(error.code, -32601)
+      if (++permissions !== 2) return
+      const [[a, first], [b, second]] = prompts
+      text(a, first.input)
+      cost(a, 0.01)
+      text(b, second.input)
+      text(a, ' ✓')
+      cost(a, 0.03)
+      text(b, ' ✓')
+      result(second.id, { stopReason: 'end_turn' })
+      result(first.id, { stopReason: 'end_turn', usage: { inputTokens: 4, outputTokens: 2 } })
+  }
+})
+`
+
+async function mock(t: TestContext, mode = '') {
+  const child = spawn(process.execPath, ['-e', fixture, mode])
+  const closed = once(child, 'close')
+  const client = new AcpClient(child, process.cwd(), 'Run agent login.')
+  t.after(async () => {
+    client.close()
+    await closed
+  })
+  const controller = new AbortController()
+  await client.initialize(controller.signal)
+  return { child, client, closed, controller, signal: controller.signal }
+}
+
+test('ACP routes interleaved sessions and denies inbound requests', async (t) => {
+  const { client, signal } = await mock(t)
+  assert.deepEqual(await client.options('slow', signal), {
+    models: [
+      { name: 'fast', value: 'fast' },
+      { name: 'slow', value: 'slow' },
+    ],
+    efforts: [
+      { name: 'low', value: 'low' },
+      { name: 'high', value: 'high' },
+    ],
+  })
+  const costs: (number | undefined)[] = []
+  const request = client.request('slow', 'high', (cost) => costs.push(cost))
+  const usage: unknown[] = []
+  assert.deepEqual(
+    await Promise.all([
+      request('first', signal, (call) => usage.push(call)),
+      request('second', signal, (call) => usage.push(call)),
+    ]),
+    ['first ✓', 'second ✓'],
+  )
+  assert.deepEqual(costs, [undefined, 0.03])
+  assert.deepEqual(usage, [
+    { input: 4, output: 2, cacheRead: 0, cacheWrite: 0 },
+  ])
+  await assert.rejects(
+    client.request('missing', '', () => {})('default', signal, () => {}),
+    /model option is unavailable/,
+  )
+})
+
+test('ACP uses defaults and validates an answer with no usage data', async (t) => {
+  const { client, signal } = await mock(t, 'defaults')
+  assert.deepEqual(await client.options('', signal), {
+    models: [],
+    efforts: [],
+  })
+  const costs: unknown[] = []
+  const request = client.request('', '', (cost) => costs.push(cost))
+  const answer = parseAnswer(
+    await request('default', signal, () => assert.fail('Unexpected usage')),
+  )
+  assert.equal(answer.verdict, 'note')
+  assert.deepEqual(costs, [undefined])
+})
+
+async function waitForPrompt(child: Awaited<ReturnType<typeof mock>>['child']) {
+  let output = ''
+  do {
+    const [chunk] = await once(child.stdout, 'data')
+    output += chunk.toString()
+  } while (!output.includes('"method":"test/started"'))
+}
+
+test('ACP cancels a running prompt and rejects late output', async (t) => {
+  const { child, client, controller, signal } = await mock(t)
+  const started = waitForPrompt(child)
+  const request = client.request('', '', () => {})
+  const result = assert.rejects(
+    request('hang', signal, () => {}),
+    { name: 'AbortError' },
+  )
+  await started
+  controller.abort()
+  await result
+})
+
+test('ACP kills an agent that ignores Stop', async (t) => {
+  const { child, client, closed, controller, signal } = await mock(
+    t,
+    'ignore-cancel',
+  )
+  const started = waitForPrompt(child)
+  const request = client.request('', '', () => {})
+  const result = assert.rejects(
+    request('hang', signal, () => {}),
+    /transport closed/,
+  )
+  await started
+  controller.abort()
+  await result
+  const [, exitSignal] = await closed
+  assert.equal(exitSignal, 'SIGKILL')
+})
+
+test('ACP cancels a timed-out session and continues on the same transport', async (t) => {
+  const { client, signal } = await mock(t)
+  const request = client.request('', '', () => {})
+  await assert.rejects(
+    request('timeout', signal, () => {}, 100),
+    { name: 'TimeoutError' },
+  )
+  assert.match(await request('default', signal, () => {}), /"note"/)
+})
+
+test('ACP translates authentication errors to CLI login instructions', async (t) => {
+  const { client, signal } = await mock(t)
+  await assert.rejects(
+    client.request('', '', () => {})('auth', signal, () => {}),
+    /Run agent login/,
+  )
+})
+
+for (const [input, error] of [
+  ['exit', /ACP process exited \(7\)/],
+  ['invalid', /Invalid ACP JSON-RPC output/],
+] as const) {
+  test(`ACP rejects pending requests on ${input}`, async (t) => {
+    const { client, signal } = await mock(t)
+    const request = client.request('', '', () => {})
+    await Promise.all([
+      assert.rejects(
+        request('hang', signal, () => {}),
+        error,
+      ),
+      assert.rejects(
+        request(input, signal, () => {}),
+        error,
+      ),
+    ])
+  })
+}
