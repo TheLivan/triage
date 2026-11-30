@@ -510,7 +510,7 @@ export class AcpClient {
   request(
     model: string,
     effort: string,
-    onCost: (cost: number | undefined) => void,
+    onPromptUsage: (cost: number | undefined, tokensReported: boolean) => void,
   ): AnswerRequest {
     return (prompt, signal, onUsage, timeout = 60_000) => {
       if (!signal.aborted && !this.watchedSignals.has(signal)) {
@@ -522,6 +522,7 @@ export class AcpClient {
         signal.throwIfAborted()
         await this.configure(sessionId, session, 'thought_level', effort)
         signal.throwIfAborted()
+        let tokensReported = false
         try {
           const result = await this.call(
             'session/prompt',
@@ -535,6 +536,7 @@ export class AcpClient {
           const input = number(usage.inputTokens)
           const output = number(usage.outputTokens)
           if (input !== undefined && output !== undefined) {
+            tokensReported = true
             onUsage({ input, output, cacheRead: 0, cacheWrite: 0 })
           }
           signal.throwIfAborted()
@@ -544,7 +546,7 @@ export class AcpClient {
             )
           return session.text
         } finally {
-          onCost(session.cost)
+          onPromptUsage(session.cost, tokensReported)
         }
       })
     }

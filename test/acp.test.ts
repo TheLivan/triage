@@ -3,7 +3,7 @@ import { spawn } from 'node:child_process'
 import { once } from 'node:events'
 import { test, type TestContext } from 'node:test'
 import { AcpClient, connectAgent } from '../src/acp.ts'
-import { triage } from '../src/triage.ts'
+import { triage, usageText } from '../src/triage.ts'
 
 const fixture = String.raw`
 const assert = require('node:assert/strict')
@@ -132,8 +132,10 @@ test('ACP routes interleaved sessions and denies inbound requests', async (t) =>
       { name: 'high', value: 'high' },
     ],
   })
-  const costs: (number | undefined)[] = []
-  const request = client.request('slow', 'high', (cost) => costs.push(cost))
+  const costs: [number | undefined, boolean][] = []
+  const request = client.request('slow', 'high', (cost, hasTokens) =>
+    costs.push([cost, hasTokens]),
+  )
   const usage: unknown[] = []
   assert.deepEqual(
     await Promise.all([
@@ -142,7 +144,10 @@ test('ACP routes interleaved sessions and denies inbound requests', async (t) =>
     ]),
     ['first ✓', 'second ✓'],
   )
-  assert.deepEqual(costs, [undefined, 0.03])
+  assert.deepEqual(costs, [
+    [undefined, false],
+    [0.03, true],
+  ])
   assert.deepEqual(usage, [
     { input: 4, output: 2, cacheRead: 0, cacheWrite: 0 },
   ])
@@ -158,6 +163,26 @@ test('ACP retains config updates sent in the same write as session creation', as
     { name: 'fast', value: 'fast' },
     { name: 'slow', value: 'slow' },
   ])
+})
+
+test('usage display labels partial data and retains a reported zero', () => {
+  assert.equal(
+    usageText(
+      { input: 4, output: 2, cacheRead: 0, cacheWrite: 0 },
+      0.03,
+      true,
+      true,
+    ),
+    'Partial tokens: 4 in / 2 out · Partial cost: $0.0300',
+  )
+  assert.equal(
+    usageText({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, 0),
+    'Tokens: 0 in / 0 out · $0.0000',
+  )
+  assert.equal(
+    usageText(undefined),
+    'Token estimate unavailable · Cost estimate unavailable',
+  )
 })
 
 test('ACP uses defaults and validates an answer with no usage data', async (t) => {

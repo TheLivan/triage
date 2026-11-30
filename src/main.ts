@@ -45,16 +45,9 @@ function previewReport() {
 async function confirmEstimate(
   billed: number,
   total: number,
-  cost: number | undefined,
+  estimate: string,
   signal: AbortSignal,
 ): Promise<boolean> {
-  const scale = total / billed
-  const estimate = usageText(
-    Object.values(usage).some(Boolean)
-      ? addUsage(noUsage, usage, scale)
-      : undefined,
-    cost === undefined ? undefined : cost * scale,
-  )
   const { response } = await dialog.showMessageBox(window, {
     type: 'question',
     buttons: ['Continue', 'Cancel'],
@@ -184,22 +177,23 @@ ipcMain.handle(
       const row = Object.assign(runRows[index], update)
       send({ index, row })
     }
-    let cost = 0
-    let costKnown = true
-    let costReported = false
-    const totalCost = () => (costKnown && costReported ? cost : undefined)
-    const onCost = (amount: number | undefined) => {
-      if (amount === undefined) costKnown = false
-      else {
-        costReported = true
-        cost += amount
-      }
-      send({
-        usage: usageText(
-          Object.values(usage).some(Boolean) ? usage : undefined,
-          totalCost(),
-        ),
-      })
+    let cost: number | undefined
+    let tokensReported = false
+    let partialTokens = false
+    let partialCost = false
+    const formatUsage = (scale = 1) =>
+      usageText(
+        tokensReported ? addUsage(noUsage, usage, scale) : undefined,
+        cost === undefined ? undefined : cost * scale,
+        partialTokens,
+        partialCost,
+      )
+    const onPromptUsage = (amount: number | undefined, hasTokens: boolean) => {
+      if (amount === undefined) partialCost = true
+      else cost = (cost ?? 0) + amount
+      tokensReported ||= hasTokens
+      partialTokens ||= !hasTokens
+      send({ usage: formatUsage() })
     }
     const onUsage = (call: Usage) => {
       usage = addUsage(usage, call)
@@ -216,7 +210,7 @@ ipcMain.handle(
     try {
       active = await connectAgent(agent, signal)
       signal.throwIfAborted()
-      const request = active.request(model, effort, onCost)
+      const request = active.request(model, effort, onPromptUsage)
       rows = []
       usage = noUsage
       send({ rows })
@@ -291,7 +285,7 @@ ipcMain.handle(
           !(await confirmEstimate(
             sent.length,
             runRows.length,
-            totalCost(),
+            formatUsage(runRows.length / sent.length),
             signal,
           ).catch(() => false))
         )
