@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict'
-import { spawn } from 'node:child_process'
+import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
 import { once } from 'node:events'
+import { setImmediate as yieldToIO } from 'node:timers/promises'
 import { test, type TestContext } from 'node:test'
 import { AcpClient, connectAgent } from '../src/acp.ts'
-import { triage, usageText } from '../src/triage.ts'
+import { triage, usageText, withTriageInstructions } from '../src/triage.ts'
 
 const fixture = String.raw`
 const assert = require('node:assert/strict')
@@ -38,6 +39,18 @@ lines.on('line', (line) => {
       break
     case 'session/new':
       assert.deepEqual(params.mcpServers, [])
+      if (process.argv[1] === 'paused-stdin' && next === 1) {
+        lines.pause()
+        const control = (message) => {
+          if (message === 'permission') {
+            send({ id: 'reserve-permission', method: 'session/request_permission', params: { sessionId: '2' } })
+          } else {
+            process.off('message', control)
+            lines.resume()
+          }
+        }
+        process.on('message', control)
+      }
       if (process.argv[1] === 'early-config') {
         const sessionId = String(++next)
         process.stdout.write(
@@ -90,6 +103,10 @@ lines.on('line', (line) => {
       }
       if (input === 'invalid') return process.stdout.write('invalid stdout\n')
       if (input === 'auth') return send({ id, error: { code: -32000, message: 'auth_required' } })
+      if (process.argv[1] === 'paused-stdin' && input.length > 1024) {
+        text(sessionId, 'large answer')
+        return result(id, { stopReason: 'end_turn' })
+      }
       if (input === 'default') {
         text(sessionId, '{"verdict":"note","confidence":"high","reason":"a.cpp:2 is valid."}')
         return result(id, { stopReason: 'end_turn' })
@@ -116,6 +133,11 @@ lines.on('line', (line) => {
       break
     }
     default:
+      if (id === 'reserve-permission') {
+        assert.deepEqual(response, { outcome: { outcome: 'cancelled' } })
+        process.send('permission-checked')
+        return
+      }
       if (id === 'started') {
         assert.equal(error.code, -32601)
         return
@@ -137,7 +159,12 @@ lines.on('line', (line) => {
 `
 
 async function mock(t: TestContext, mode = '') {
-  const child = spawn(process.execPath, ['-e', fixture, mode])
+  const child =
+    mode === 'paused-stdin'
+      ? (spawn(process.execPath, ['-e', fixture, mode], {
+          stdio: ['pipe', 'pipe', 'pipe', 'ipc'],
+        }) as ChildProcessWithoutNullStreams)
+      : spawn(process.execPath, ['-e', fixture, mode])
   const closed = once(child, 'close')
   const client = new AcpClient(child, process.cwd(), 'Run agent login.')
   t.after(async () => {
@@ -240,6 +267,72 @@ test('ACP rejects an oversized prompt without closing the shared process', async
   )
   assert.match(await request('default', signal, () => {}), /"note"/)
 })
+
+test('ACP rejects only the new request when the write buffer is full', async (t) => {
+  const { child, client, signal } = await mock(t, 'paused-stdin')
+  const request = client.request('', '', () => {})
+  const large = 'x'.repeat(3 * 1024 * 1024)
+  const first = request(large, signal, () => {}, 3000).catch(
+    (error: unknown) => error,
+  )
+  try {
+    await assert.rejects(
+      request(large, signal, () => {}, 3000),
+      /ACP input buffer exceeded the size limit/,
+    )
+  } finally {
+    if (child.connected) child.send('resume')
+  }
+  assert.equal(await first, 'large answer')
+  assert.match(await request('default', signal, () => {}), /"note"/)
+})
+
+test(
+  'ACP can deny a permission request with a full request queue',
+  { timeout: 5000 },
+  async (t) => {
+    const { child, client, signal } = await mock(t, 'paused-stdin')
+    const request = client.request('', '', () => {})
+    await request('default', signal, () => {})
+    const limit = 4 * 1024 * 1024
+    const overhead = Buffer.byteLength(
+      JSON.stringify({
+        jsonrpc: '2.0',
+        id: 5,
+        method: 'session/prompt',
+        params: {
+          sessionId: '2',
+          prompt: [{ type: 'text', text: withTriageInstructions('') }],
+        },
+      }) + '\n',
+    )
+    const answer = request('x'.repeat(limit - overhead), signal, () => {}, 3000)
+    let finished = false
+    const result = answer
+      .catch((error: unknown) => error)
+      .finally(() => {
+        finished = true
+      })
+    while (child.stdin.writableLength === 0) {
+      await yieldToIO()
+      if (finished) assert.fail(String(await result))
+    }
+    assert.equal(child.stdin.writableLength, limit)
+    const permission = once(child.stdout, 'data')
+    child.send('permission')
+    await permission
+    assert.ok(child.connected)
+    const checked = once(child, 'message', {
+      signal: AbortSignal.timeout(3000),
+    }).then(
+      ([message]) => message,
+      (error: unknown) => error,
+    )
+    child.send('resume')
+    assert.equal(await result, 'large answer')
+    assert.equal(await checked, 'permission-checked')
+  },
+)
 
 test('ACP uses defaults and validates an answer with no usage data', async (t) => {
   const { client, signal } = await mock(t, 'defaults')
