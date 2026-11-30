@@ -134,7 +134,7 @@ function csvRows(text: string): unknown[] {
 export function parseResults(
   text: string,
   csv: boolean,
-): { rows: Row[]; usage: Usage } {
+): { rows: Row[]; usage: Usage; usageDetails?: UsageDetails } {
   text = text.replace(/^\uFEFF/, '')
   const data = object(
     csv ? { rows: csvRows(text), usage: noUsage } : JSON.parse(text),
@@ -153,6 +153,21 @@ export function parseResults(
     if (typeof value !== 'number' || !Number.isFinite(value) || value < 0)
       throw new Error('Invalid token usage.')
     usage[key] = value
+  }
+  let usageDetails: UsageDetails | undefined
+  if (data.usageDetails !== undefined) {
+    const { tokensReported, partialTokens, cost, partialCost } = object(
+      data.usageDetails,
+    )
+    if (
+      typeof tokensReported !== 'boolean' ||
+      typeof partialTokens !== 'boolean' ||
+      typeof partialCost !== 'boolean' ||
+      (cost !== undefined &&
+        (typeof cost !== 'number' || !Number.isFinite(cost) || cost < 0))
+    )
+      throw new Error('Invalid usage details.')
+    usageDetails = { tokensReported, partialTokens, cost, partialCost }
   }
   const rows = data.rows.map((item): Row => {
     const [warning] = parseWarnings([item])
@@ -174,13 +189,18 @@ export function parseResults(
       error,
     }
   })
-  return { rows, usage }
+  return { rows, usage, usageDetails }
 }
 
-export function exportResults(rows: readonly Row[], usage: Usage) {
+export function exportResults(
+  rows: readonly Row[],
+  usage: Usage,
+  usageDetails?: UsageDetails,
+) {
   return {
     schemaVersion,
     usage,
+    usageDetails,
     rows: rows.map(({ snippet, ...row }) => row),
   }
 }
@@ -421,6 +441,12 @@ export type Usage = {
   output: number
   cacheRead: number
   cacheWrite: number
+}
+export type UsageDetails = {
+  tokensReported: boolean
+  partialTokens: boolean
+  cost?: number
+  partialCost: boolean
 }
 export const noUsage: Usage = {
   input: 0,
