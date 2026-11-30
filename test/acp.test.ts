@@ -46,6 +46,15 @@ lines.on('line', (line) => {
         )
         break
       }
+      if (process.argv[1] === 'pre-turn-notice') {
+        const sessionId = String(++next)
+        process.stdout.write(
+          frame({ id, result: { sessionId } }) +
+          frame(chunk(sessionId, 'prior notice')) +
+          frame({ method: 'session/update', params: { sessionId, update: { sessionUpdate: 'usage_update', cost: { amount: 99, currency: 'USD' } } } })
+        )
+        break
+      }
       result(id, { sessionId: String(++next), configOptions: process.argv[1] === 'defaults' ? [] : [model('fast')] })
       break
     case 'session/set_config_option': {
@@ -203,6 +212,15 @@ test('usage display labels partial data and retains a reported zero', () => {
     usageText(undefined),
     'Token estimate unavailable · Cost estimate unavailable',
   )
+})
+
+test('ACP ignores text and usage from before the prompt starts', async (t) => {
+  const { client, signal } = await mock(t, 'pre-turn-notice')
+  const costs: unknown[] = []
+  const request = client.request('', '', (cost) => costs.push(cost))
+  const answer = await triage(request, 'default', signal, () => {})
+  assert.equal(answer.verdict, 'note')
+  assert.deepEqual(costs, [undefined])
 })
 
 test('ACP freezes streamed text and cost on the prompt response frame', async (t) => {
