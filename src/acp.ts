@@ -231,6 +231,9 @@ export class AcpClient {
     )
     child.stdin.on('error', (error) => this.close(error))
     child.stdout.on('error', (error) => this.close(error))
+    child.stdout.once('end', () =>
+      this.close(new Error(`ACP stdout closed. ${stderr.trim()}`.trim())),
+    )
     child.on('close', (code, signal) => {
       this.close(
         new Error(
