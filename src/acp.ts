@@ -54,6 +54,7 @@ type Session = {
 }
 
 const limit = 4 * 1024 * 1024
+const controlReserve = 64 * 1024
 const setupTimeout = 15_000
 const cancelTimeout = 1_000
 const exitDrainTimeout = 50
@@ -276,13 +277,16 @@ export class AcpClient {
     this.stopping = setTimeout(() => this.close(), cancelTimeout)
   }
 
-  private send(message: Message) {
+  private send(message: Message, isRequest = false) {
     if (this.failure) return
     const line = JSON.stringify({ jsonrpc: '2.0', ...message }) + '\n'
     const size = Buffer.byteLength(line)
     if (size > limit) throw new Error('ACP message exceeded the size limit.')
-    if (size + this.child.stdin.writableLength > limit) {
-      this.close(new Error('ACP input buffer exceeded the size limit.'))
+    const queueLimit = isRequest ? limit : limit + controlReserve
+    if (size + this.child.stdin.writableLength > queueLimit) {
+      const error = new Error('ACP input buffer exceeded the size limit.')
+      if (isRequest) throw error
+      this.close(error)
       return
     }
     this.child.stdin.write(line)
@@ -396,7 +400,7 @@ export class AcpClient {
       }, timeout)
       this.pending.set(id, finish)
       try {
-        this.send({ id, method, params })
+        this.send({ id, method, params }, true)
       } catch (error) {
         finish(error instanceof Error ? error : new Error(String(error)))
       }
