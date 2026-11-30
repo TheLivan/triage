@@ -49,6 +49,7 @@ type Session = {
   configs: Config[]
   text: string
   cancelled: boolean
+  finished?: boolean
   cost?: number
 }
 
@@ -315,7 +316,7 @@ export class AcpClient {
 
   private update(id: string, update: Message) {
     const session = this.sessions.get(id)
-    if (!session || session.cancelled) return
+    if (!session || session.cancelled || session.finished) return
     switch (update.sessionUpdate) {
       case 'agent_message_chunk': {
         const { type, text } = object(update.content)
@@ -505,7 +506,7 @@ export class AcpClient {
   }
 
   private cancel(sessionId: string, session: Session) {
-    if (session.cancelled) return
+    if (session.cancelled || session.finished) return
     session.cancelled = true
     this.send({ method: 'session/cancel', params: { sessionId } })
   }
@@ -533,7 +534,13 @@ export class AcpClient {
               sessionId,
               prompt: [{ type: 'text', text: withTriageInstructions(prompt) }],
             },
-            { timeout, onTimeout: () => this.cancel(sessionId, session) },
+            {
+              timeout,
+              onTimeout: () => this.cancel(sessionId, session),
+              onResult: () => {
+                session.finished = true
+              },
+            },
           )
           const usage = object(result.usage)
           const input = number(usage.inputTokens)
