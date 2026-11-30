@@ -20,6 +20,7 @@ import {
   type BatchItem,
   type Row,
   type Usage,
+  type UsageDetails,
 } from './triage.ts'
 
 const appRoot = app.getAppPath()
@@ -29,6 +30,7 @@ let report: string | undefined
 let root: string | undefined
 let rows: Row[] = []
 let usage = noUsage
+let usageDetails: UsageDetails | undefined
 let run: AbortController | undefined
 let probe: AbortController | undefined
 let active: AcpClient | undefined
@@ -38,8 +40,21 @@ let warnings: ReturnType<typeof parseReport> = []
 function previewReport() {
   rows = warnings.map((warning) => ({ ...warning, status: 'pending' }))
   usage = noUsage
+  usageDetails = undefined
   window.webContents.send('update', { rows })
   window.webContents.send('update', { usage: '' })
+}
+
+function formatUsage(scale = 1): string {
+  const reported =
+    usageDetails?.tokensReported ?? Object.values(usage).some(Boolean)
+  const cost = usageDetails?.cost
+  return usageText(
+    reported ? addUsage(noUsage, usage, scale) : undefined,
+    cost === undefined ? undefined : cost * scale,
+    usageDetails?.partialTokens,
+    usageDetails?.partialCost,
+  )
 }
 
 async function confirmEstimate(
@@ -77,12 +92,14 @@ ipcMain.handle('open-report', async (_event, saved: boolean) => {
     const imported = parseResults(text, extname(path).toLowerCase() === '.csv')
     rows = imported.rows
     usage = imported.usage
+    usageDetails = imported.usageDetails
     warnings = []
     root = undefined
     report = undefined
     window.webContents.send('update', { rows })
     window.webContents.send('update', {
-      usage: Object.values(usage).some(Boolean) ? usageText(usage) : '',
+      usage:
+        usageDetails || Object.values(usage).some(Boolean) ? formatUsage() : '',
     })
   } else {
     const parsed = parseReport(text)
@@ -177,22 +194,16 @@ ipcMain.handle(
       const row = Object.assign(runRows[index], update)
       send({ index, row })
     }
-    let cost: number | undefined
-    let tokensReported = false
-    let partialTokens = false
-    let partialCost = false
-    const formatUsage = (scale = 1) =>
-      usageText(
-        tokensReported ? addUsage(noUsage, usage, scale) : undefined,
-        cost === undefined ? undefined : cost * scale,
-        partialTokens,
-        partialCost,
-      )
     const onPromptUsage = (amount: number | undefined, hasTokens: boolean) => {
-      if (amount === undefined) partialCost = true
-      else cost = (cost ?? 0) + amount
-      tokensReported ||= hasTokens
-      partialTokens ||= !hasTokens
+      usageDetails ??= {
+        tokensReported: false,
+        partialTokens: false,
+        partialCost: false,
+      }
+      if (amount === undefined) usageDetails.partialCost = true
+      else usageDetails.cost = (usageDetails.cost ?? 0) + amount
+      usageDetails.tokensReported ||= hasTokens
+      usageDetails.partialTokens ||= !hasTokens
       send({ usage: formatUsage() })
     }
     const onUsage = (call: Usage) => {
@@ -213,6 +224,7 @@ ipcMain.handle(
       const request = active.request(model, effort, onPromptUsage)
       rows = []
       usage = noUsage
+      usageDetails = undefined
       send({ rows })
       send({ usage: '' })
       rows = warnings
@@ -329,7 +341,7 @@ ipcMain.handle('save', async (_event, format: string) => {
   if (!filePath) return
 
   if (format === 'json') {
-    const exported = exportResults(rows, usage)
+    const exported = exportResults(rows, usage, usageDetails)
     await writeFile(filePath, JSON.stringify(exported, null, 2) + '\n', 'utf8')
     return
   }
