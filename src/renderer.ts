@@ -12,14 +12,12 @@ const reportPath = document.querySelector('#report-path')!
 const rootPath = document.querySelector('#root-path')!
 const model = document.querySelector<HTMLSelectElement>('#model')!
 const effort = document.querySelector<HTMLSelectElement>('#effort')!
-const modelSettings =
-  document.querySelector<HTMLDialogElement>('#model-settings')!
-const modelOptions = document.querySelector<HTMLDivElement>('#model-options')!
-let availableModels: string[] = []
-let efforts: Record<string, string[]> = {}
-let hiddenModels = new Set(
-  (localStorage.getItem('hiddenModels') || '').split('\n').filter(Boolean),
-)
+const agent = document.querySelector<HTMLSelectElement>('#agent')!
+let optionsReady = false
+let optionRequest = 0
+const preferredAgent = localStorage.getItem('agent')
+if (Array.from(agent.options).some(({ value }) => value === preferredAgent))
+  agent.value = preferredAgent!
 const concurrency = document.querySelector<HTMLInputElement>('#concurrency')!
 const maxLevel = document.querySelector<HTMLSelectElement>('#max-level')!
 const start = document.querySelector<HTMLButtonElement>('#start')!
@@ -111,15 +109,16 @@ function controls() {
   document.querySelector<HTMLElement>('.workspace')!.hidden = !opened
   byId('result-tools').hidden = !rows.length
   byId('advanced').hidden = byId('model-label').hidden = openRoot.hidden = saved
-  byId('effort-label').hidden = saved
+  byId('agent-label').hidden = byId('effort-label').hidden = saved
   start.hidden = saved || busy || !rootPath.textContent
   stopButton.hidden = count.hidden = progress.hidden = !busy
   start.disabled =
-    busy || dialogOpen || !model.value || (!rows.length && phase === 'idle')
+    busy || dialogOpen || !optionsReady || (!rows.length && phase === 'idle')
   for (const button of openFiles) button.disabled = busy || dialogOpen
   openRoot.disabled = busy || dialogOpen
   concurrency.disabled = maxLevel.disabled = busy
-  model.disabled = busy || !availableModels.length
+  agent.disabled = busy
+  model.disabled = busy || model.options.length < 2
   effort.disabled = busy || effort.options.length < 2
   exportFormat.hidden = !saved && !rows.some((row) => row.status !== 'pending')
   exportFormat.disabled = dialogOpen
@@ -407,7 +406,7 @@ for (const button of openFiles) {
       selected = -1
       showPath(reportPath, opened.path)
       showPath(rootPath, opened.root)
-      if (!saved && !availableModels.length) void loadModels()
+      if (!saved) void loadOptions()
     })
 }
 openRoot.onclick = () =>
@@ -418,18 +417,11 @@ exportFormat.onchange = () => {
   if (format === 'csv' || format === 'json') void choose(() => api.save(format))
 }
 
-model.onchange = () => {
-  if (model.value === 'manage') {
-    updateModelList()
-    manageModels()
-  } else {
-    localStorage.setItem('model', model.value)
-    updateEffortList()
-    controls()
-  }
+agent.onchange = () => {
+  localStorage.setItem('agent', agent.value)
+  void loadOptions()
 }
-effort.onchange = () =>
-  localStorage.setItem(`effort:${model.value}`, effort.value)
+model.onchange = () => void loadOptions(model.value)
 for (const chip of chips) {
   chip.onclick = () => {
     verdictFilter = chip.dataset.verdict!
@@ -513,6 +505,7 @@ start.onclick = async () => {
   try {
     await action(() =>
       api.start(
+        agent.value,
         model.value,
         effort.value,
         concurrency.valueAsNumber,
@@ -542,119 +535,32 @@ api.onTheme(() => {
   applyTheme(dark)
 })
 
-function updateEffortList() {
-  const variants = efforts[model.value] ?? []
-  effort.replaceChildren(
-    new Option('Default', ''),
-    ...variants.map((name) => new Option(name, name)),
-  )
-  const preferred = localStorage.getItem(`effort:${model.value}`)
-  if (preferred && variants.includes(preferred)) effort.value = preferred
-}
-
-function updateModelList() {
-  const visibleModels = availableModels.filter(
-    (name) => !hiddenModels.has(name),
-  )
-  const [preferred, legacyEffort] = (localStorage.getItem('model') ?? '').split(
-    '#',
-  )
-  model.replaceChildren(...visibleModels.map((name) => new Option(name, name)))
-  if (!visibleModels.length) model.add(new Option('No visible models', ''))
-  if (visibleModels.includes(preferred)) {
-    model.value = preferred
-    if (legacyEffort) {
-      localStorage.setItem(`effort:${preferred}`, legacyEffort)
-      localStorage.setItem('model', preferred)
-    }
-  }
-  model.add(new Option('Manage models…', 'manage'))
-  updateEffortList()
+async function loadOptions(selectedModel = '') {
+  const request = ++optionRequest
+  optionsReady = false
+  if (!selectedModel) model.replaceChildren(new Option('Default', ''))
+  effort.replaceChildren(new Option('Default', ''))
+  error.textContent = ''
   controls()
-}
-
-const modelSearch = document.querySelector<HTMLInputElement>('#model-search')!
-const modelCount = document.querySelector('#model-count')!
-const selectModels =
-  document.querySelector<HTMLButtonElement>('#models-select')!
-const clearModels = document.querySelector<HTMLButtonElement>('#models-clear')!
-const saveModels = document.querySelector<HTMLButtonElement>('#model-save')!
-let draftHidden = new Set<string>()
-
-function updateModelCount() {
-  const count = availableModels.filter((name) => !draftHidden.has(name)).length
-  modelCount.textContent = `${count} of ${availableModels.length} selected`
-  saveModels.disabled = !count
-}
-
-function showModelOptions() {
-  const query = modelSearch.value.trim().toLowerCase()
-  const matches = availableModels.filter((name) =>
-    name.toLowerCase().includes(query),
-  )
-  selectModels.textContent = query ? 'Select matches' : 'Select all'
-  clearModels.textContent = query ? 'Clear matches' : 'Clear all'
-  selectModels.disabled = clearModels.disabled = !matches.length
-  modelOptions.replaceChildren()
-  if (!matches.length)
-    modelOptions.append(element('p', 'hint', 'No matching models.'))
-  for (const name of matches) {
-    const label = element('label')
-    const checkbox = element('input')
-    checkbox.type = 'checkbox'
-    checkbox.checked = !draftHidden.has(name)
-    checkbox.onchange = () => {
-      if (checkbox.checked) draftHidden.delete(name)
-      else draftHidden.add(name)
-      updateModelCount()
-    }
-    label.append(checkbox, name)
-    modelOptions.append(label)
-  }
-  selectModels.onclick = () => {
-    for (const name of matches) draftHidden.delete(name)
-    showModelOptions()
-  }
-  clearModels.onclick = () => {
-    for (const name of matches) draftHidden.add(name)
-    showModelOptions()
-  }
-  updateModelCount()
-}
-
-function manageModels() {
-  draftHidden = new Set(hiddenModels)
-  modelSearch.value = ''
-  showModelOptions()
-  modelSettings.showModal()
-  modelSearch.focus()
-}
-modelSearch.oninput = showModelOptions
-document.querySelector<HTMLButtonElement>('#model-cancel')!.onclick = () =>
-  modelSettings.close()
-saveModels.onclick = () => {
-  hiddenModels = draftHidden
-  localStorage.setItem('hiddenModels', [...hiddenModels].join('\n'))
-  updateModelList()
-  modelSettings.close()
-}
-
-let loadingModels = false
-async function loadModels() {
-  if (loadingModels) return
-  loadingModels = true
   try {
-    efforts = await api.models()
-    availableModels = Object.keys(efforts)
-    if (!availableModels.length) throw new Error('OpenCode returned no models.')
-    updateModelList()
+    const options = await api.options(agent.value, selectedModel)
+    if (request !== optionRequest || !options) return
+    const { models, efforts } = options
+    model.replaceChildren(
+      new Option('Default', ''),
+      ...models.map(({ name, value }) => new Option(name, value)),
+    )
+    model.value = selectedModel
+    effort.replaceChildren(
+      new Option('Default', ''),
+      ...efforts.map(({ name, value }) => new Option(name, value)),
+    )
+    optionsReady = true
   } catch (failure) {
-    model.replaceChildren(new Option('No models available', ''))
-    if (!saved)
+    if (request === optionRequest && !saved)
       error.textContent =
         failure instanceof Error ? failure.message : String(failure)
   } finally {
-    loadingModels = false
-    controls()
+    if (request === optionRequest) controls()
   }
 }

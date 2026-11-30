@@ -2,8 +2,8 @@ import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
 import { test, type TestContext } from 'node:test'
-import { AcpClient } from '../src/acp.ts'
-import { parseAnswer } from '../src/triage.ts'
+import { AcpClient, connectAgent } from '../src/acp.ts'
+import { triage } from '../src/triage.ts'
 
 const fixture = String.raw`
 const assert = require('node:assert/strict')
@@ -148,8 +148,8 @@ test('ACP uses defaults and validates an answer with no usage data', async (t) =
   })
   const costs: unknown[] = []
   const request = client.request('', '', (cost) => costs.push(cost))
-  const answer = parseAnswer(
-    await request('default', signal, () => assert.fail('Unexpected usage')),
+  const answer = await triage(request, 'default', signal, () =>
+    assert.fail('Unexpected usage'),
   )
   assert.equal(answer.verdict, 'note')
   assert.deepEqual(costs, [undefined])
@@ -231,3 +231,18 @@ for (const [input, error] of [
     ])
   })
 }
+
+test('ACP restricts launch commands and rejects relative overrides', async (t) => {
+  const signal = new AbortController().signal
+  await assert.rejects(
+    connectAgent('constructor', signal),
+    /available ACP agent/,
+  )
+  const prior = process.env.TRIAGE_CODEX_BIN
+  t.after(() => {
+    if (prior === undefined) delete process.env.TRIAGE_CODEX_BIN
+    else process.env.TRIAGE_CODEX_BIN = prior
+  })
+  process.env.TRIAGE_CODEX_BIN = 'codex-acp'
+  await assert.rejects(connectAgent('codex', signal), /absolute path/)
+})
