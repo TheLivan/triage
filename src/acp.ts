@@ -56,6 +56,7 @@ type Session = {
 const limit = 4 * 1024 * 1024
 const setupTimeout = 15_000
 const cancelTimeout = 1_000
+const exitDrainTimeout = 50
 const object = (value: unknown): Message =>
   value && typeof value === 'object' && !Array.isArray(value)
     ? (value as Message)
@@ -232,15 +233,25 @@ export class AcpClient {
     )
     child.stdin.on('error', (error) => this.close(error))
     child.stdout.on('error', (error) => this.close(error))
-    child.stdout.once('end', () =>
-      this.close(new Error(`ACP stdout closed. ${stderr.trim()}`.trim())),
-    )
-    child.on('close', (code, signal) => {
-      this.close(
-        new Error(
-          `ACP process exited (${code ?? signal}). ${stderr.trim()}`.trim(),
-        ),
+    let exitFailure: Error | undefined
+    let exitTimer: ReturnType<typeof setTimeout> | undefined
+    child.on('exit', (code, signal) => {
+      exitFailure = new Error(
+        `ACP process exited (${code ?? signal}). ${stderr.trim()}`.trim(),
       )
+      if (!this.failure) {
+        // Descendants can hold the pipes open after the ACP process exits.
+        exitTimer = setTimeout(() => this.close(exitFailure), exitDrainTimeout)
+      }
+    })
+    child.stdout.once('end', () =>
+      this.close(
+        exitFailure ?? new Error(`ACP stdout closed. ${stderr.trim()}`.trim()),
+      ),
+    )
+    child.on('close', () => {
+      clearTimeout(exitTimer)
+      this.close(exitFailure)
       if (directory)
         void rm(directory, { recursive: true, force: true }).catch(() => {})
     })
@@ -251,7 +262,11 @@ export class AcpClient {
     this.failure = error
     clearTimeout(this.stopping)
     for (const finish of this.pending.values()) finish(error)
-    this.child.kill('SIGKILL')
+    if (this.child.exitCode === null && this.child.signalCode === null)
+      this.child.kill('SIGKILL')
+    this.child.stdin.destroy()
+    this.child.stdout.destroy()
+    this.child.stderr.destroy()
   }
 
   stop() {

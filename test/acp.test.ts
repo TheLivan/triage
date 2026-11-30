@@ -59,6 +59,12 @@ lines.on('line', (line) => {
       assert.match(prompt[0].text, /false_positive/)
       const input = prompt[0].text.split('\n').at(-1)
       if (input === 'exit') process.exit(7)
+      if (input === 'exit-with-open-pipes') {
+        require('node:child_process').spawn(process.execPath, ['-e', 'setTimeout(() => {}, 1500)'], {
+          stdio: ['ignore', 'inherit', 'inherit'],
+        }).unref()
+        process.exit(7)
+      }
       if (input === 'eof') {
         require('node:fs').closeSync(1)
         return
@@ -282,6 +288,7 @@ test('ACP translates authentication errors to CLI login instructions', async (t)
 for (const [input, error] of [
   ['exit', /ACP process exited \(7\)|ACP stdout closed/],
   ['eof', /ACP stdout closed/],
+  ['exit-with-open-pipes', /ACP process exited \(7\)/],
   ['invalid', /Invalid ACP JSON-RPC output/],
 ] as const) {
   test(`ACP rejects pending requests on ${input}`, async (t) => {
