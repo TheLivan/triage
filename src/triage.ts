@@ -1,4 +1,5 @@
 import { execFile } from 'node:child_process'
+import { promisify } from 'node:util'
 import { readFile, realpath, stat } from 'node:fs/promises'
 import {
   basename,
@@ -9,7 +10,6 @@ import {
   resolve,
   sep,
 } from 'node:path'
-import { promisify } from 'node:util'
 import { readFileSync } from 'node:fs'
 
 export const verdicts = ['bug', 'false_positive', 'note', 'unsure'] as const
@@ -364,19 +364,18 @@ function parseAnswerJson(text: string): unknown {
   try {
     return JSON.parse(fenced ? fenced[1] : trimmed)
   } catch {
-    throw new Error('OpenCode answer is not valid JSON.')
+    throw new Error('Agent answer is not valid JSON.')
   }
 }
 
 function validateAnswer(value: unknown): Answer {
   const { verdict, confidence, reason } = object(value)
   const validVerdict = verdicts.find((option) => option === verdict)
-  if (!validVerdict) throw new Error('OpenCode returned an invalid verdict.')
+  if (!validVerdict) throw new Error('Agent returned an invalid verdict.')
   const validConfidence = confidences.find((option) => option === confidence)
-  if (!validConfidence)
-    throw new Error('OpenCode returned an invalid confidence.')
+  if (!validConfidence) throw new Error('Agent returned an invalid confidence.')
   if (typeof reason !== 'string' || !reason.trim())
-    throw new Error('OpenCode returned an empty or invalid reason.')
+    throw new Error('Agent returned an empty or invalid reason.')
   return {
     verdict: validVerdict,
     confidence: validConfidence,
@@ -419,22 +418,18 @@ export function parseBatchAnswer(
   return answers
 }
 
-const exec = promisify(execFile)
-
 export type Usage = {
   input: number
   output: number
   cacheRead: number
   cacheWrite: number
 }
-export type Price = Usage
 export const noUsage: Usage = {
   input: 0,
   output: 0,
   cacheRead: 0,
   cacheWrite: 0,
 }
-export const goLimits = { '5h': 12, week: 30, month: 60 }
 
 export function addUsage(a: Usage, b: Usage, scale = 1): Usage {
   return {
@@ -445,6 +440,87 @@ export function addUsage(a: Usage, b: Usage, scale = 1): Usage {
   }
 }
 
+export function usageText(total: Usage | undefined, cost?: number): string {
+  const tokens = (count: number) =>
+    count >= 1000 ? `${Math.round(count / 1000)}k` : String(Math.round(count))
+  return [
+    total
+      ? `Tokens: ${tokens(total.input + total.cacheRead + total.cacheWrite)} in / ${tokens(total.output)} out`
+      : 'Token estimate unavailable',
+    cost === undefined ? 'Cost estimate unavailable' : `$${cost.toFixed(4)}`,
+  ].join(' · ')
+}
+
+export function withTriageInstructions(prompt: string): string {
+  return `You triage PVS-Studio static analyzer warnings. Infer the programming language from the file path and code, and apply its semantics. Check whether the cited line refutes the analyzer's claim first: if it does (e.g. no fractional part is lost because the index is even), answer false_positive, not note. Otherwise decide: bug (the code misbehaves for some reachable input: name the triggering condition and cite file:line), false_positive (a specific line or contract refutes the analyzer's claim itself: cite file:line and what it missed), note (the analyzer's observation is correct and the supplied code or contract shows why the behavior is correct in the reported case: cite file:line and explain what establishes that), unsure (a concrete missing fact could change the assessment of the reported behavior). Never return wont_fix. Related analyzer positions may point at other files; a bug can span them. Judge bug independently of intent: intentional code that still violates a requirement is a bug. For unsure, name exactly one concrete missing fact (a caller, a contract, an input range) that could change the verdict, explain how, and say where to check it. Use only the supplied excerpts and do not invoke tools. Reply ONLY with JSON. For a single warning, return {"verdict": "bug"|"false_positive"|"note"|"unsure", "confidence": "low"|"medium"|"high", "reason": "<1-3 sentences citing file:line and justifying the verdict using the criteria above>"}. For a batch marked with ### id=<n> sections, triage each warning independently and return a JSON array of those objects, each with its section's integer id.
+
+${prompt}`
+}
+
+export type AnswerRequest = (
+  prompt: string,
+  signal: AbortSignal,
+  onUsage: (usage: Usage) => void,
+  timeout?: number,
+) => Promise<string>
+
+export async function triageBatch(
+  request: AnswerRequest,
+  batch: readonly BatchItem[],
+  signal: AbortSignal,
+  onUsage: (usage: Usage) => void,
+): Promise<Map<number, Answer>> {
+  const local = batch.map(({ prompt }, index) => ({ id: index + 1, prompt }))
+  let answer: string
+  try {
+    answer = await request(
+      buildBatchPrompt(local),
+      signal,
+      onUsage,
+      60_000 + 20_000 * (batch.length - 1),
+    )
+  } catch (error) {
+    if (error instanceof Error && error.name === 'TimeoutError')
+      return new Map()
+    throw error
+  }
+  const answers = parseBatchAnswer(
+    answer,
+    local.map(({ id }) => id),
+  )
+  return new Map([...answers].map(([id, value]) => [batch[id - 1].id, value]))
+}
+
+export async function triage(
+  request: AnswerRequest,
+  prompt: string,
+  signal: AbortSignal,
+  onUsage: (usage: Usage) => void,
+): Promise<Answer> {
+  for (let attempt = 1; ; attempt++) {
+    let answer: string
+    try {
+      answer = await request(prompt, signal, onUsage)
+    } catch (error) {
+      if (
+        attempt < 2 &&
+        error instanceof Error &&
+        error.name === 'TimeoutError'
+      )
+        continue
+      throw error
+    }
+    try {
+      return parseAnswer(answer)
+    } catch (error) {
+      if (attempt === 2) throw error
+    }
+  }
+}
+
+const exec = promisify(execFile)
+export type Price = Usage
+export const goLimits = { '5h': 12, week: 30, month: 60 }
 export function usageCost(usage: Usage, price: Price): number {
   return (
     (usage.input * price.input +
@@ -584,113 +660,3 @@ export async function runOpenCode(
     )
   }
 }
-
-type OnUsage = (usage: Usage) => void
-
-async function requestAnswer(
-  cwd: string,
-  model: string,
-  prompt: string,
-  signal: AbortSignal,
-  onUsage: OnUsage,
-  timeout?: number,
-): Promise<string> {
-  signal.throwIfAborted()
-  const args = [
-    'run',
-    '--archived',
-    '--format',
-    'json',
-    '--agent',
-    'triage',
-    '-m',
-    model,
-  ]
-  let stdout: string
-  try {
-    stdout = await runOpenCode(cwd, args, signal, timeout, prompt)
-  } catch (error) {
-    onUsage(usageOf((error as { stdout?: string }).stdout ?? ''))
-    throw error
-  }
-  onUsage(usageOf(stdout))
-  const error = eventError(stdout)
-  if (error) throw new Error(error)
-  return events(stdout)
-    .map((event) =>
-      event.type === 'text' ? object(event.part).text : undefined,
-    )
-    .filter((part) => typeof part === 'string')
-    .join('')
-}
-
-export async function triageBatch(
-  cwd: string,
-  model: string,
-  batch: readonly BatchItem[],
-  signal: AbortSignal,
-  onUsage: OnUsage,
-): Promise<Map<number, Answer>> {
-  const local = batch.map(({ prompt }, index) => ({ id: index + 1, prompt }))
-  let answer: string
-  try {
-    answer = await requestAnswer(
-      cwd,
-      model,
-      buildBatchPrompt(local),
-      signal,
-      onUsage,
-      60_000 + 20_000 * (batch.length - 1),
-    )
-  } catch (error) {
-    if (error instanceof Error && error.name === 'TimeoutError')
-      return new Map()
-    throw error
-  }
-  const answers = parseBatchAnswer(
-    answer,
-    local.map(({ id }) => id),
-  )
-  return new Map([...answers].map(([id, value]) => [batch[id - 1].id, value]))
-}
-
-export async function triage(
-  cwd: string,
-  model: string,
-  prompt: string,
-  signal: AbortSignal,
-  onUsage: OnUsage,
-): Promise<Answer> {
-  for (let attempt = 1; ; attempt++) {
-    let answer: string
-    try {
-      answer = await requestAnswer(cwd, model, prompt, signal, onUsage)
-    } catch (error) {
-      if (
-        attempt < 2 &&
-        error instanceof Error &&
-        error.name === 'TimeoutError'
-      )
-        continue
-      throw error
-    }
-    try {
-      return parseAnswer(answer)
-    } catch (error) {
-      if (attempt === 2) throw error
-    }
-  }
-}
-
-export function withTriageInstructions(prompt: string): string {
-  return `You triage PVS-Studio static analyzer warnings. Infer the programming language from the file path and code, and apply its semantics. Check whether the cited line refutes the analyzer's claim first: if it does (e.g. no fractional part is lost because the index is even), answer false_positive, not note. Otherwise decide: bug (the code misbehaves for some reachable input: name the triggering condition and cite file:line), false_positive (a specific line or contract refutes the analyzer's claim itself: cite file:line and what it missed), note (the analyzer's observation is correct and the supplied code or contract shows why the behavior is correct in the reported case: cite file:line and explain what establishes that), unsure (a concrete missing fact could change the assessment of the reported behavior). Never return wont_fix. Related analyzer positions may point at other files; a bug can span them. Judge bug independently of intent: intentional code that still violates a requirement is a bug. For unsure, name exactly one concrete missing fact (a caller, a contract, an input range) that could change the verdict, explain how, and say where to check it. Use only the supplied excerpts and do not invoke tools. Reply ONLY with JSON. For a single warning, return {"verdict": "bug"|"false_positive"|"note"|"unsure", "confidence": "low"|"medium"|"high", "reason": "<1-3 sentences citing file:line and justifying the verdict using the criteria above>"}. For a batch marked with ### id=<n> sections, triage each warning independently and return a JSON array of those objects, each with its section's integer id.
-
-${prompt}`
-}
-
-export type AnswerRequest = (
-  prompt: string,
-  signal: AbortSignal,
-  onUsage: (usage: Usage) => void,
-  timeout?: number,
-) => Promise<string>

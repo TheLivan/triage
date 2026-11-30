@@ -1,25 +1,23 @@
 import { app, BrowserWindow, dialog, ipcMain, Menu, MenuItem } from 'electron'
 import { readFile, writeFile } from 'node:fs/promises'
 import { extname, join } from 'node:path'
+import { connectAgent, type AcpClient } from './acp.ts'
 import type { RunUpdate } from './preload.ts'
 import {
   addUsage,
+  usageText,
   buildPrompt,
   loadDiagnostics,
   detectSourceRoot,
   csvHeader,
   exportResults,
   parseResults,
-  goLimits,
   noUsage,
   parseReport,
-  runOpenCode,
   sourceSnippet,
   triage,
   triageBatch,
-  usageCost,
   type BatchItem,
-  type Price,
   type Row,
   type Usage,
 } from './triage.ts'
@@ -29,11 +27,11 @@ const diagnostics = loadDiagnostics(appRoot)
 let window: BrowserWindow
 let report: string | undefined
 let root: string | undefined
-let models = new Map<string, string[]>()
 let rows: Row[] = []
 let usage = noUsage
-const prices = new Map<string, Price>()
 let run: AbortController | undefined
+let probe: AbortController | undefined
+let active: AcpClient | undefined
 
 let warnings: ReturnType<typeof parseReport> = []
 
@@ -44,48 +42,27 @@ function previewReport() {
   window.webContents.send('update', { usage: '' })
 }
 
-const tokens = (n: number) =>
-  n >= 1000 ? `${Math.round(n / 1000)}k` : String(Math.round(n))
-const percent = (cost: number, limit: number) =>
-  `${((cost / limit) * 100).toFixed(1)}%`
-
-function usageText(total: Usage, model: string): string {
-  const text = `Tokens: ${tokens(total.input + total.cacheRead + total.cacheWrite)} in / ${tokens(total.output)} out`
-  const price = prices.get(model)
-  if (!price) return text
-  const cost = usageCost(total, price)
-  const go = model.startsWith('opencode-go/')
-    ? ` (${percent(cost, goLimits['5h'])} of Go 5h limit)`
-    : ''
-  return `${text} ≈ $${cost.toFixed(2)}${go}`
-}
-
 async function confirmEstimate(
-  model: string,
   billed: number,
   total: number,
+  cost: number | undefined,
+  signal: AbortSignal,
 ): Promise<boolean> {
-  const estimate = addUsage(noUsage, usage, total / billed)
-  const sum =
-    estimate.input + estimate.output + estimate.cacheRead + estimate.cacheWrite
-  const price = prices.get(model)
-  let cost =
-    'Cost unknown: this model is billed by a plan whose limit OpenCode does not report.'
-  if (!sum) cost = 'Usage unknown: OpenCode reported no tokens for the probe.'
-  else if (price) {
-    const usd = usageCost(estimate, price)
-    cost = `≈ $${usd.toFixed(2)}`
-    if (model.startsWith('opencode-go/')) {
-      cost += `\n≈ ${percent(usd, goLimits['5h'])} of the Go 5-hour limit, ${percent(usd, goLimits.week)} weekly, ${percent(usd, goLimits.month)} monthly`
-    }
-  }
+  const scale = total / billed
+  const estimate = usageText(
+    Object.values(usage).some(Boolean)
+      ? addUsage(noUsage, usage, scale)
+      : undefined,
+    cost === undefined ? undefined : cost * scale,
+  )
   const { response } = await dialog.showMessageBox(window, {
     type: 'question',
     buttons: ['Continue', 'Cancel'],
     defaultId: 0,
     cancelId: 1,
+    signal,
     message: `Triage all ${total} warnings?`,
-    detail: `Estimated from ${billed} warnings sent to the model: ≈ ${tokens(sum)} tokens.\n${cost}`,
+    detail: `Estimated from ${billed} warnings sent to the model: ${estimate}`,
   })
   return response === 0
 }
@@ -112,7 +89,7 @@ ipcMain.handle('open-report', async (_event, saved: boolean) => {
     report = undefined
     window.webContents.send('update', { rows })
     window.webContents.send('update', {
-      usage: Object.values(usage).some(Boolean) ? usageText(usage, '') : '',
+      usage: Object.values(usage).some(Boolean) ? usageText(usage) : '',
     })
   } else {
     const parsed = parseReport(text)
@@ -142,57 +119,37 @@ ipcMain.handle('context', async (_event, index: number) => {
   return sourceSnippet(root, rows[index])
 })
 
-ipcMain.handle('models', async () => {
-  const output = await runOpenCode(appRoot, ['models'])
-  const base = [
-    ...new Set(
-      output
-        .split(/\r?\n/)
-        .map((line) => line.trim())
-        .filter((line) => /^[^/#\s]+\/[^#\s]+$/.test(line)),
-    ),
-  ]
-  const variants = new Map<string, string[]>()
+ipcMain.handle('options', async (_event, agent: string, model: string) => {
+  if (run) throw new Error('Stop triage before changing ACP settings.')
+  if (typeof model !== 'string') throw new Error('Choose an available model.')
+  probe?.abort()
+  const controller = new AbortController()
+  probe = controller
+  const { signal } = controller
+  let client: AcpClient | undefined
   try {
-    const metadata = await runOpenCode(appRoot, ['api', 'model.list'])
-    const { data } = JSON.parse(metadata) as {
-      data: {
-        providerID: string
-        id: string
-        variants: { id: string }[]
-        cost: {
-          input: number
-          output: number
-          cache?: { read?: number; write?: number }
-        }[]
-      }[]
+    client = await connectAgent(agent, signal)
+    signal.throwIfAborted()
+    const close = () => client?.close()
+    signal.addEventListener('abort', close, { once: true })
+    try {
+      return await client.options(model, signal)
+    } finally {
+      signal.removeEventListener('abort', close)
     }
-    for (const { providerID, id, variants: modelVariants, cost } of data) {
-      const [price] = cost ?? []
-      if (price && (price.input || price.output)) {
-        prices.set(`${providerID}/${id}`, {
-          input: price.input,
-          output: price.output,
-          cacheRead: price.cache?.read ?? 0,
-          cacheWrite: price.cache?.write ?? 0,
-        })
-      }
-      if (Array.isArray(modelVariants)) {
-        const names = modelVariants
-          .map((variant) => variant?.id)
-          .filter((name) => typeof name === 'string' && /^[^#\s]+$/.test(name))
-        variants.set(`${providerID}/${id}`, [...new Set(names)])
-      }
-    }
-  } catch {}
-  models = new Map(base.map((id) => [id, variants.get(id) ?? []]))
-  return Object.fromEntries(models)
+  } catch (error) {
+    if (!signal.aborted) throw error
+  } finally {
+    client?.close()
+    if (probe === controller) probe = undefined
+  }
 })
 
 ipcMain.handle(
   'start',
   async (
     _event,
+    agent: string,
     model: string,
     effort: string,
     concurrency: number,
@@ -200,11 +157,8 @@ ipcMain.handle(
   ) => {
     if (run) throw new Error('Triage is already running.')
     if (!report || !root) throw new Error('Choose a report and project root.')
-    const variants = models.get(model)
-    if (!variants) throw new Error('Choose an available model.')
-    if (effort !== '' && !variants.includes(effort))
-      throw new Error('Choose an available effort for this model.')
-    const modelArg = effort ? `${model}#${effort}` : model
+    if (typeof model !== 'string' || typeof effort !== 'string')
+      throw new Error('Choose valid ACP settings.')
     if (
       !Number.isSafeInteger(concurrency) ||
       concurrency < 1 ||
@@ -214,6 +168,7 @@ ipcMain.handle(
     if (![1, 2, 3].includes(maxLevel))
       throw new Error('Choose a maximum warning level from 1 to 3.')
 
+    probe?.abort()
     const projectRoot = root
     const controller = new AbortController()
     const { signal } = controller
@@ -229,9 +184,25 @@ ipcMain.handle(
       const row = Object.assign(runRows[index], update)
       send({ index, row })
     }
+    let cost = 0
+    let costKnown = true
+    let costReported = false
+    const totalCost = () => (costKnown && costReported ? cost : undefined)
+    const onCost = (amount: number | undefined) => {
+      if (amount === undefined) costKnown = false
+      else {
+        costReported = true
+        cost += amount
+      }
+      send({
+        usage: usageText(
+          Object.values(usage).some(Boolean) ? usage : undefined,
+          totalCost(),
+        ),
+      })
+    }
     const onUsage = (call: Usage) => {
       usage = addUsage(usage, call)
-      send({ usage: usageText(usage, model) })
     }
     const fail = (index: number, error: unknown) => {
       if (!signal.aborted) {
@@ -243,6 +214,9 @@ ipcMain.handle(
     }
 
     try {
+      active = await connectAgent(agent, signal)
+      signal.throwIfAborted()
+      const request = active.request(model, effort, onCost)
       rows = []
       usage = noUsage
       send({ rows })
@@ -282,7 +256,7 @@ ipcMain.handle(
         let answers
         try {
           answers = batchable
-            ? await triageBatch(appRoot, modelArg, batch, signal, onUsage)
+            ? await triageBatch(request, batch, signal, onUsage)
             : new Map()
         } catch (error) {
           for (const { id } of batch) fail(id, error)
@@ -295,13 +269,7 @@ ipcMain.handle(
           if (signal.aborted) return
           if (answers.has(id)) continue
           try {
-            const answer = await triage(
-              appRoot,
-              modelArg,
-              prompt,
-              signal,
-              onUsage,
-            )
+            const answer = await triage(request, prompt, signal, onUsage)
             if (!signal.aborted) updateRow(id, { status: 'done', answer })
           } catch (error) {
             fail(id, error)
@@ -320,16 +288,23 @@ ipcMain.handle(
       if (!signal.aborted && next < runRows.length) {
         if (sent.every((row) => row.status === 'error')) controller.abort()
         else if (
-          !(await confirmEstimate(model, sent.length, runRows.length).catch(
-            () => false,
-          ))
+          !(await confirmEstimate(
+            sent.length,
+            runRows.length,
+            totalCost(),
+            signal,
+          ).catch(() => false))
         )
           controller.abort()
       }
       await Promise.all(
         Array.from({ length: Math.min(concurrency, runRows.length) }, worker),
       )
+    } catch (error) {
+      if (!signal.aborted) throw error
     } finally {
+      active?.close()
+      active = undefined
       if (signal.aborted) {
         runRows.forEach((row, index) => {
           if (row.status === 'pending' || row.status === 'running')
@@ -422,5 +397,9 @@ app
     app.quit()
   })
 
-app.on('before-quit', () => run?.abort())
+app.on('before-quit', () => {
+  probe?.abort()
+  run?.abort()
+  active?.close()
+})
 app.on('window-all-closed', () => app.quit())

@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict'
 import {
-  copyFile,
   mkdir,
   mkdtemp,
   realpath,
@@ -30,7 +29,6 @@ import {
   csvHeader,
   sourcePath,
   sourceSnippet,
-  triage,
   type Row,
 } from '../src/triage.ts'
 
@@ -450,59 +448,6 @@ test('sums usage across step_finish events and prices it', () => {
     input: 1500 * 162.4,
     output: 160 * 162.4,
     cacheRead: 200 * 162.4,
-    cacheWrite: 0,
-  })
-})
-
-test('counts usage of a failed opencode call', async (t) => {
-  const dir = await mkdtemp(join(tmpdir(), 'triage-bin-'))
-  t.after(() => rm(dir, { recursive: true, force: true }))
-  const step = JSON.stringify({
-    type: 'step_finish',
-    part: {
-      tokens: {
-        input: 700,
-        output: 30,
-        reasoning: 20,
-        cache: { read: 0, write: 0 },
-      },
-    },
-  })
-  const { PATH, NODE_OPTIONS } = process.env
-  t.after(() => {
-    if (PATH === undefined) delete process.env.PATH
-    else process.env.PATH = PATH
-    if (NODE_OPTIONS === undefined) delete process.env.NODE_OPTIONS
-    else process.env.NODE_OPTIONS = NODE_OPTIONS
-  })
-  process.env.PATH = dir
-  if (process.platform === 'win32') {
-    const bin = join(dir, 'node_modules', '@opencode', 'cli', 'bin')
-    await mkdir(bin, { recursive: true })
-    await copyFile(process.execPath, join(bin, 'opencode.exe'))
-    const preload = join(dir, 'mock.cjs')
-    await writeFile(
-      preload,
-      `process.stdout.write(${JSON.stringify(step)}, () => process.exit(3))`,
-    )
-    process.env.NODE_OPTIONS = `--require="${preload.replaceAll('\\', '/')}"`
-  } else {
-    await writeFile(
-      join(dir, 'opencode'),
-      `#!/bin/sh\necho '${step}'\nexit 3\n`,
-      { mode: 0o755 },
-    )
-  }
-  let usage = noUsage
-  await assert.rejects(
-    triage(dir, 'x/y', 'prompt', new AbortController().signal, (call) => {
-      usage = addUsage(usage, call)
-    }),
-  )
-  assert.deepEqual(usage, {
-    input: 700,
-    output: 50,
-    cacheRead: 0,
     cacheWrite: 0,
   })
 })
