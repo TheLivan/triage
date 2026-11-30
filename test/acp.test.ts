@@ -231,6 +231,16 @@ test('ACP freezes streamed text and cost on the prompt response frame', async (t
   assert.deepEqual(costs, [undefined])
 })
 
+test('ACP rejects an oversized prompt without closing the shared process', async (t) => {
+  const { client, signal } = await mock(t)
+  const request = client.request('', '', () => {})
+  await assert.rejects(
+    request('x'.repeat(4 * 1024 * 1024), signal, () => {}),
+    /ACP message exceeded the size limit/,
+  )
+  assert.match(await request('default', signal, () => {}), /"note"/)
+})
+
 test('ACP uses defaults and validates an answer with no usage data', async (t) => {
   const { client, signal } = await mock(t, 'defaults')
   assert.deepEqual(await client.options('', signal), {
