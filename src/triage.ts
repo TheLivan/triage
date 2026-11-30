@@ -438,14 +438,21 @@ export function addUsage(a: Usage, b: Usage, scale = 1): Usage {
   }
 }
 
-export function usageText(total: Usage | undefined, cost?: number): string {
+export function usageText(
+  total: Usage | undefined,
+  cost?: number,
+  partialTokens = false,
+  partialCost = false,
+): string {
   const tokens = (count: number) =>
     count >= 1000 ? `${Math.round(count / 1000)}k` : String(Math.round(count))
   return [
     total
-      ? `Tokens: ${tokens(total.input + total.cacheRead + total.cacheWrite)} in / ${tokens(total.output)} out`
+      ? `${partialTokens ? 'Partial tokens' : 'Tokens'}: ${tokens(total.input + total.cacheRead + total.cacheWrite)} in / ${tokens(total.output)} out`
       : 'Token estimate unavailable',
-    cost === undefined ? 'Cost estimate unavailable' : `$${cost.toFixed(4)}`,
+    cost === undefined
+      ? 'Cost estimate unavailable'
+      : `${partialCost ? 'Partial cost: ' : ''}$${cost.toFixed(4)}`,
   ].join(' · ')
 }
 
