@@ -32,18 +32,6 @@
     .primary:hover:enabled, #start:hover:enabled { background: var(--accent-hover); }
     #stop:enabled { color: var(--danger); border-color: var(--danger); }
     #model { min-width: 180px; max-width: min(360px, 50vw); }
-    #model-settings { color: var(--fg); width: min(36rem, 94vw); padding: 18px; }
-    #model-settings h2 { margin: 0 0 12px; font-size: 18px; }
-    #model-settings::backdrop { background: rgb(0 0 0 / 35%); }
-    #model-search { width: 100%; }
-    #model-actions, #model-settings footer { display: flex; align-items: center; gap: 8px; margin-top: 10px; }
-    #model-count { margin-right: auto; color: var(--muted); }
-    #model-options { height: min(40vh, 24rem); overflow: auto; margin-top: 8px; border-block: 1px solid var(--border); scrollbar-gutter: stable; }
-    #model-options label { display: flex; align-items: center; gap: 8px; padding: 6px; overflow-wrap: anywhere; cursor: pointer; }
-    #model-options label:hover { background: var(--hover); }
-    #model-options input { min-height: 0; accent-color: var(--accent); }
-    #model-settings footer { justify-content: flex-end; }
-    #model-save:enabled { color: white; background: var(--accent); }
     #concurrency { width: 64px; }
     .advanced { color: var(--muted); }
     .advanced summary { display: flex; align-items: center; gap: 6px; min-height: 30px; padding: 4px 12px; border: 1px solid var(--control); border-radius: 6px; cursor: pointer; list-style: none; }
@@ -124,16 +112,6 @@
   <script defer src="build/renderer.js"></script>
 </head>
 <body>
-  <dialog class="panel" id="model-settings" aria-labelledby="model-settings-title">
-    <h2 id="model-settings-title">Models shown in the list</h2>
-    <input type="search" id="model-search" aria-label="Search by model or provider" placeholder="Search by model or provider" autofocus>
-    <div id="model-actions">
-      <span id="model-count" role="status"></span>
-      <button id="models-select">Select all</button><button id="models-clear">Clear all</button>
-    </div>
-    <div id="model-options"></div>
-    <footer><button id="model-cancel">Cancel</button><button id="model-save">Save</button></footer>
-  </dialog>
   <main class="panel" id="welcome">
     <div>
       <h1>Open a report</h1>
@@ -147,7 +125,10 @@
         <div class="panel popover" style="left:0;right:auto"><button data-open="report">Open report…</button><button data-open="saved">Open saved results…</button></div>
       </details>
       <button id="open-root" aria-label="Choose source folder"><span class="path" id="root-path"></span></button>
-      <label id="model-label">Model <select id="model" disabled><option value="">Loading models…</option></select></label>
+      <label id="agent-label">Agent <select id="agent">
+        <option value="codex">Codex</option>
+      </select></label>
+      <label id="model-label">Model <select id="model" disabled><option value="">Default</option></select></label>
       <label id="effort-label">Effort <select id="effort" disabled><option value="">Default</option></select></label>
       <details id="advanced" class="advanced">
         <summary>Advanced</summary>

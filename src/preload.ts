@@ -1,4 +1,5 @@
 import { contextBridge, ipcRenderer } from 'electron'
+import type { Choice } from './acp.ts'
 import type { Row } from './triage.ts'
 
 export type RunUpdate =
@@ -11,8 +12,12 @@ export type TriageApi = {
   context: (index: number) => Promise<string | undefined>
   onTheme: (listener: () => void) => void
   openRoot: () => Promise<string | undefined>
-  models: () => Promise<Record<string, string[]>>
+  options: (
+    agent: string,
+    model: string,
+  ) => Promise<{ models: Choice[]; efforts: Choice[] } | undefined>
   start: (
+    agent: string,
     model: string,
     effort: string,
     concurrency: number,
@@ -30,9 +35,9 @@ contextBridge.exposeInMainWorld('triage', {
     ipcRenderer.on('toggle-theme', () => listener())
   },
   openRoot: () => ipcRenderer.invoke('open-root'),
-  models: () => ipcRenderer.invoke('models'),
-  start: (model, effort, concurrency, maxLevel) =>
-    ipcRenderer.invoke('start', model, effort, concurrency, maxLevel),
+  options: (agent, model) => ipcRenderer.invoke('options', agent, model),
+  start: (agent, model, effort, concurrency, maxLevel) =>
+    ipcRenderer.invoke('start', agent, model, effort, concurrency, maxLevel),
   stop: () => ipcRenderer.send('stop'),
   onUpdate: (listener) => {
     ipcRenderer.on('update', (_event, update: RunUpdate) => listener(update))

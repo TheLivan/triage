@@ -1,8 +1,21 @@
-import type { ChildProcessWithoutNullStreams } from 'node:child_process'
-import { rm } from 'node:fs/promises'
+import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
+import { mkdtemp, realpath, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { isAbsolute, join } from 'node:path'
 import { StringDecoder } from 'node:string_decoder'
 import { withTriageInstructions, type AnswerRequest } from './triage.ts'
 
+const commands = {
+  codex: {
+    binary: 'codex-acp',
+    args: [],
+    login: 'codex login',
+    install: 'npm install -g @agentclientprotocol/codex-acp',
+    modes: ['read-only', 'permission-profile::read-only'],
+  },
+}
+
+type Agent = keyof typeof commands
 type Message = Record<string, unknown>
 export type Choice = { value: string; name: string }
 type Config = {
@@ -72,6 +85,48 @@ function configs(value: unknown): Config[] {
       ]
     },
   )
+}
+
+export async function connectAgent(agent: string, signal: AbortSignal) {
+  if (typeof agent !== 'string' || !Object.hasOwn(commands, agent))
+    throw new Error('Choose an available ACP agent.')
+  const command = commands[agent as Agent]
+  const variable = `TRIAGE_${agent.toUpperCase()}_BIN`
+  const override = process.env[variable]
+  if (override && !isAbsolute(override))
+    throw new Error(`${variable} must be an absolute path.`)
+  const binary = override || command.binary
+  const env = { ...process.env }
+  if (agent === 'codex') env.INITIAL_AGENT_MODE = 'read-only'
+  const directory = await mkdtemp(join(tmpdir(), 'triage-acp-'))
+  try {
+    const cwd = await realpath(directory)
+    signal.throwIfAborted()
+    const child = spawn(binary, command.args, {
+      cwd,
+      env: { ...env, PWD: cwd },
+      shell: false,
+      windowsHide: true,
+    })
+    const client = new AcpClient(
+      child,
+      cwd,
+      `Run ${command.login} in a terminal.`,
+      `${command.binary} was not found. To set it up, ${command.install}, then add the binary to PATH or set ${variable} to its absolute path.`,
+      command.modes,
+      directory,
+    )
+    try {
+      await client.initialize(signal)
+      return client
+    } catch (error) {
+      client.close()
+      throw error
+    }
+  } catch (error) {
+    await rm(directory, { recursive: true, force: true })
+    throw error
+  }
 }
 
 export class AcpClient {
