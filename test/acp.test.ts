@@ -59,6 +59,10 @@ lines.on('line', (line) => {
       assert.match(prompt[0].text, /false_positive/)
       const input = prompt[0].text.split('\n').at(-1)
       if (input === 'exit') process.exit(7)
+      if (input === 'eof') {
+        require('node:fs').closeSync(1)
+        return
+      }
       if (input === 'invalid') return process.stdout.write('invalid stdout\n')
       if (input === 'auth') return send({ id, error: { code: -32000, message: 'auth_required' } })
       if (input === 'default') {
@@ -258,7 +262,8 @@ test('ACP translates authentication errors to CLI login instructions', async (t)
 })
 
 for (const [input, error] of [
-  ['exit', /ACP process exited \(7\)/],
+  ['exit', /ACP process exited \(7\)|ACP stdout closed/],
+  ['eof', /ACP stdout closed/],
   ['invalid', /Invalid ACP JSON-RPC output/],
 ] as const) {
   test(`ACP rejects pending requests on ${input}`, async (t) => {
