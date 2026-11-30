@@ -27,6 +27,13 @@ const commands = {
     install: 'install OpenCode',
     modes: [],
   },
+  kimi: {
+    binary: 'kimi',
+    args: ['acp'],
+    login: 'open kimi and sign in with /login',
+    install: 'install Kimi CLI',
+    modes: ['plan'],
+  },
 }
 
 type Agent = keyof typeof commands
