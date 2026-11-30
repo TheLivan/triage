@@ -279,7 +279,9 @@ export class AcpClient {
   private send(message: Message) {
     if (this.failure) return
     const line = JSON.stringify({ jsonrpc: '2.0', ...message }) + '\n'
-    if (Buffer.byteLength(line) + this.child.stdin.writableLength > limit) {
+    const size = Buffer.byteLength(line)
+    if (size > limit) throw new Error('ACP message exceeded the size limit.')
+    if (size + this.child.stdin.writableLength > limit) {
       this.close(new Error('ACP input buffer exceeded the size limit.'))
       return
     }
@@ -393,7 +395,11 @@ export class AcpClient {
         onTimeout?.()
       }, timeout)
       this.pending.set(id, finish)
-      this.send({ id, method, params })
+      try {
+        this.send({ id, method, params })
+      } catch (error) {
+        finish(error instanceof Error ? error : new Error(String(error)))
+      }
     })
   }
 
