@@ -1,5 +1,5 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
-import { mkdtemp, realpath, rm } from 'node:fs/promises'
+import { mkdtemp, realpath, rm, stat } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { isAbsolute, join } from 'node:path'
 import { StringDecoder } from 'node:string_decoder'
@@ -19,6 +19,13 @@ const commands = {
     login: 'agent login',
     install: 'install Cursor CLI',
     modes: ['normal', 'ask', 'plan'],
+  },
+  opencode: {
+    binary: 'opencode',
+    args: ['acp'],
+    login: 'opencode auth login',
+    install: 'install OpenCode',
+    modes: [],
   },
 }
 
@@ -94,6 +101,19 @@ function configs(value: unknown): Config[] {
   )
 }
 
+async function windowsOpenCode(): Promise<string | undefined> {
+  for (const entry of (process.env.PATH ?? '').split(';')) {
+    const dir = entry.replace(/^"(.*)"$/, '$1')
+    if (!isAbsolute(dir)) continue
+    for (const binary of [
+      join(dir, 'opencode.exe'),
+      join(dir, 'node_modules', '@opencode', 'cli', 'bin', 'opencode.exe'),
+    ]) {
+      if ((await stat(binary).catch(() => undefined))?.isFile()) return binary
+    }
+  }
+}
+
 export async function connectAgent(agent: string, signal: AbortSignal) {
   if (typeof agent !== 'string' || !Object.hasOwn(commands, agent))
     throw new Error('Choose an available ACP agent.')
@@ -102,9 +122,18 @@ export async function connectAgent(agent: string, signal: AbortSignal) {
   const override = process.env[variable]
   if (override && !isAbsolute(override))
     throw new Error(`${variable} must be an absolute path.`)
-  const binary = override || command.binary
+  const binary =
+    override ||
+    (agent === 'opencode' &&
+      process.platform === 'win32' &&
+      (await windowsOpenCode())) ||
+    command.binary
   const env = { ...process.env }
   if (agent === 'codex') env.INITIAL_AGENT_MODE = 'read-only'
+  if (agent === 'opencode')
+    env.OPENCODE_CONFIG_CONTENT = JSON.stringify({
+      permission: { '*': 'deny' },
+    })
   const directory = await mkdtemp(join(tmpdir(), 'triage-acp-'))
   try {
     const cwd = await realpath(directory)
