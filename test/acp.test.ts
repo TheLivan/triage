@@ -39,6 +39,7 @@ lines.on('line', (line) => {
       break
     case 'session/new':
       assert.deepEqual(params.mcpServers, [])
+      if (process.argv[1] === 'slow-cancel') assert.equal(prompts.size, 0)
       if (process.argv[1] === 'paused-stdin' && next === 1) {
         lines.pause()
         const control = (message) => {
@@ -127,9 +128,13 @@ lines.on('line', (line) => {
       const pending = prompts.get(sessionId)
       if (process.argv[1] === 'ignore-cancel') return
       assert.ok(pending)
-      prompts.delete(sessionId)
-      text(sessionId, 'ignored late update')
-      result(pending.id, { stopReason: 'cancelled' })
+      const finish = () => {
+        prompts.delete(sessionId)
+        text(sessionId, 'ignored late update')
+        result(pending.id, { stopReason: 'cancelled' })
+      }
+      if (process.argv[1] === 'slow-cancel') setTimeout(finish, 100)
+      else finish()
       break
     }
     default:
@@ -389,13 +394,27 @@ test('ACP kills an agent that ignores Stop', async (t) => {
 })
 
 test('ACP cancels a timed-out session and continues on the same transport', async (t) => {
-  const { client, signal } = await mock(t)
+  const { client, signal } = await mock(t, 'slow-cancel')
   const request = client.request('', '', () => {})
   await assert.rejects(
     request('timeout', signal, () => {}, 100),
     { name: 'TimeoutError' },
   )
   assert.match(await request('default', signal, () => {}), /"note"/)
+})
+
+test('ACP closes the transport before retry when an agent ignores a timed-out prompt cancellation', async (t) => {
+  const { client, closed, signal } = await mock(t, 'ignore-cancel')
+  const request = client.request('', '', () => {})
+  await assert.rejects(
+    request('timeout', signal, () => {}, 100),
+    /did not finish the cancelled prompt/,
+  )
+  await assert.rejects(
+    request('default', signal, () => {}),
+    /did not finish the cancelled prompt/,
+  )
+  assert.equal((await closed)[1], 'SIGKILL')
 })
 
 test('ACP translates authentication errors to CLI login instructions', async (t) => {
