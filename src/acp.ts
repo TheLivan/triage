@@ -49,7 +49,7 @@ type Session = {
   configs: Config[]
   text: string
   cancelled: boolean
-  finished?: boolean
+  turn?: 'active' | 'finished'
   cost?: number
 }
 
@@ -331,9 +331,10 @@ export class AcpClient {
 
   private update(id: string, update: Message) {
     const session = this.sessions.get(id)
-    if (!session || session.cancelled || session.finished) return
+    if (!session || session.cancelled || session.turn === 'finished') return
     switch (update.sessionUpdate) {
       case 'agent_message_chunk': {
+        if (session.turn !== 'active') break
         const { type, text } = object(update.content)
         if (type === 'text' && typeof text === 'string') {
           session.text += text
@@ -348,6 +349,7 @@ export class AcpClient {
         }
         break
       case 'usage_update': {
+        if (session.turn !== 'active') break
         const cost = object(update.cost)
         if (cost.currency === 'USD')
           session.cost = number(cost.amount) ?? session.cost
@@ -521,7 +523,7 @@ export class AcpClient {
   }
 
   private cancel(sessionId: string, session: Session) {
-    if (session.cancelled || session.finished) return
+    if (session.cancelled || session.turn === 'finished') return
     session.cancelled = true
     this.send({ method: 'session/cancel', params: { sessionId } })
   }
@@ -542,6 +544,7 @@ export class AcpClient {
         await this.configure(sessionId, session, 'thought_level', effort)
         signal.throwIfAborted()
         let tokensReported = false
+        session.turn = 'active'
         try {
           const result = await this.call(
             'session/prompt',
@@ -553,7 +556,7 @@ export class AcpClient {
               timeout,
               onTimeout: () => this.cancel(sessionId, session),
               onResult: () => {
-                session.finished = true
+                session.turn = 'finished'
               },
             },
           )
