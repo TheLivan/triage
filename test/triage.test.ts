@@ -464,6 +464,39 @@ test('accepts the note verdict and rejects unknown schema versions', () => {
   )
 })
 
+test('JSON results round-trip usage coverage and cost, including zero', () => {
+  const usage = { ...noUsage, input: 20, output: 8 }
+  const details = {
+    tokensReported: true,
+    partialTokens: true,
+    partialCost: true,
+    cost: 0.03,
+  }
+  const exported = exportResults([], usage, details)
+  const restored = parseResults(JSON.stringify(exported), false)
+  assert.deepEqual(restored.usage, usage)
+  assert.deepEqual(restored.usageDetails, details)
+
+  const zero = { ...details, partialTokens: false, partialCost: false, cost: 0 }
+  assert.deepEqual(
+    parseResults(JSON.stringify(exportResults([], noUsage, zero)), false)
+      .usageDetails,
+    zero,
+  )
+  assert.equal(
+    parseResults(JSON.stringify(exportResults([], usage)), false).usageDetails,
+    undefined,
+  )
+  assert.throws(
+    () =>
+      parseResults(
+        JSON.stringify({ ...exported, usageDetails: { ...details, cost: -1 } }),
+        false,
+      ),
+    /Invalid usage details/,
+  )
+})
+
 test('round-trips the JSON export', () => {
   const warning = {
     code: 'V6048',
