@@ -380,11 +380,12 @@ export class AcpClient {
     if (this.failure) return Promise.reject(this.failure)
     return new Promise((resolve, reject) => {
       const id = ++this.nextId
+      let expired: Error | undefined
       const finish = (error: Error | undefined, result: Message = {}) => {
         clearTimeout(timer)
         this.pending.delete(id)
-        if (error) {
-          reject(error)
+        if (error || expired) {
+          reject(error ?? expired)
           return
         }
         try {
@@ -394,9 +395,15 @@ export class AcpClient {
           reject(error)
         }
       }
-      const timer = setTimeout(() => {
-        finish(timeoutError(method))
-        onTimeout?.()
+      let timer = setTimeout(() => {
+        expired = timeoutError(method)
+        if (!onTimeout) return finish(expired)
+        timer = setTimeout(
+          () =>
+            this.close(new Error('Agent did not finish the cancelled prompt.')),
+          cancelTimeout,
+        )
+        onTimeout()
       }, timeout)
       this.pending.set(id, finish)
       try {
@@ -520,7 +527,11 @@ export class AcpClient {
 
   options(model: string, signal: AbortSignal) {
     return this.withSession(signal, async (id, session) => {
-      await this.configure(id, session, 'model', model)
+      const models = session.configs.find(
+        ({ category }) => category === 'model',
+      )
+      if (models?.options.some(({ value }) => value === model))
+        await this.configure(id, session, 'model', model)
       return {
         models:
           session.configs.find(({ category }) => category === 'model')

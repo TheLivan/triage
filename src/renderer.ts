@@ -15,7 +15,11 @@ const effort = document.querySelector<HTMLSelectElement>('#effort')!
 const agent = document.querySelector<HTMLSelectElement>('#agent')!
 let optionsReady = false
 let optionRequest = 0
-const preferredAgent = localStorage.getItem('agent')
+const [legacyModel, legacyEffort] = (localStorage.getItem('model') ?? '').split(
+  '#',
+)
+const preferredAgent =
+  localStorage.getItem('agent') ?? (legacyModel ? 'opencode' : null)
 if (Array.from(agent.options).some(({ value }) => value === preferredAgent))
   agent.value = preferredAgent!
 const concurrency = document.querySelector<HTMLInputElement>('#concurrency')!
@@ -421,7 +425,12 @@ agent.onchange = () => {
   localStorage.setItem('agent', agent.value)
   void loadOptions()
 }
-model.onchange = () => void loadOptions(model.value)
+model.onchange = () => {
+  localStorage.setItem(`model:${agent.value}`, model.value)
+  void loadOptions()
+}
+effort.onchange = () =>
+  localStorage.setItem(`effort:${agent.value}:${model.value}`, effort.value)
 for (const chip of chips) {
   chip.onclick = () => {
     verdictFilter = chip.dataset.verdict!
@@ -535,10 +544,14 @@ api.onTheme(() => {
   applyTheme(dark)
 })
 
-async function loadOptions(selectedModel = '') {
+async function loadOptions() {
+  const provider = agent.value
+  const selectedModel =
+    localStorage.getItem(`model:${provider}`) ??
+    (provider === 'opencode' ? legacyModel : '')
   const request = ++optionRequest
   optionsReady = false
-  if (!selectedModel) model.replaceChildren(new Option('Default', ''))
+  model.replaceChildren(new Option('Default', ''))
   effort.replaceChildren(new Option('Default', ''))
   error.textContent = ''
   controls()
@@ -550,11 +563,20 @@ async function loadOptions(selectedModel = '') {
       new Option('Default', ''),
       ...models.map(({ name, value }) => new Option(name, value)),
     )
-    model.value = selectedModel
+    if (models.some(({ value }) => value === selectedModel))
+      model.value = selectedModel
     effort.replaceChildren(
       new Option('Default', ''),
       ...efforts.map(({ name, value }) => new Option(name, value)),
     )
+    const preference =
+      localStorage.getItem(`effort:${provider}:${model.value}`) ??
+      (provider === 'opencode'
+        ? (localStorage.getItem(`effort:${model.value}`) ??
+          (model.value === legacyModel ? legacyEffort : ''))
+        : '')
+    if (efforts.some(({ value }) => value === preference))
+      effort.value = preference!
     optionsReady = true
   } catch (failure) {
     if (request === optionRequest && !saved)
