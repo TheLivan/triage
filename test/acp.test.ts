@@ -38,6 +38,14 @@ lines.on('line', (line) => {
       break
     case 'session/new':
       assert.deepEqual(params.mcpServers, [])
+      if (process.argv[1] === 'early-config') {
+        const sessionId = String(++next)
+        process.stdout.write(
+          frame({ id, result: { sessionId, configOptions: [] } }) +
+          frame({ method: 'session/update', params: { sessionId, update: { sessionUpdate: 'config_option_update', configOptions: [model('fast')] } } })
+        )
+        break
+      }
       result(id, { sessionId: String(++next), configOptions: process.argv[1] === 'defaults' ? [] : [model('fast')] })
       break
     case 'session/set_config_option': {
@@ -142,6 +150,14 @@ test('ACP routes interleaved sessions and denies inbound requests', async (t) =>
     client.request('missing', '', () => {})('default', signal, () => {}),
     /model option is unavailable/,
   )
+})
+
+test('ACP retains config updates sent in the same write as session creation', async (t) => {
+  const { client, signal } = await mock(t, 'early-config')
+  assert.deepEqual((await client.options('', signal)).models, [
+    { name: 'fast', value: 'fast' },
+    { name: 'slow', value: 'slow' },
+  ])
 })
 
 test('ACP uses defaults and validates an answer with no usage data', async (t) => {
