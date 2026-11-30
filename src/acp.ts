@@ -49,7 +49,6 @@ type Session = {
   configs: Config[]
   text: string
   cancelled: boolean
-  revision: number
   cost?: number
 }
 
@@ -182,7 +181,6 @@ export class AcpClient {
   >()
   private sessions = new Map<string, Session>()
   private watchedSignals = new WeakSet<AbortSignal>()
-  private revision = 0
   private stopping?: ReturnType<typeof setTimeout>
 
   private child: ChildProcessWithoutNullStreams
@@ -328,7 +326,6 @@ export class AcpClient {
       case 'config_option_update':
         if (Array.isArray(update.configOptions)) {
           session.configs = configs(update.configOptions)
-          session.revision = ++this.revision
         }
         break
       case 'usage_update': {
@@ -343,8 +340,15 @@ export class AcpClient {
   private call(
     method: string,
     params: Message,
-    timeout = setupTimeout,
-    onTimeout?: () => void,
+    {
+      timeout = setupTimeout,
+      onTimeout,
+      onResult,
+    }: {
+      timeout?: number
+      onTimeout?: () => void
+      onResult?: (result: Message) => void
+    } = {},
   ): Promise<Message> {
     if (this.failure) return Promise.reject(this.failure)
     return new Promise((resolve, reject) => {
@@ -352,8 +356,16 @@ export class AcpClient {
       const finish = (error: Error | undefined, result: Message = {}) => {
         clearTimeout(timer)
         this.pending.delete(id)
-        if (error) reject(error)
-        else resolve(result)
+        if (error) {
+          reject(error)
+          return
+        }
+        try {
+          onResult?.(result)
+          resolve(result)
+        } catch (error) {
+          reject(error)
+        }
       }
       const timer = setTimeout(() => {
         finish(timeoutError(method))
@@ -405,26 +417,26 @@ export class AcpClient {
     work: (sessionId: string, session: Session) => Promise<T>,
   ) {
     signal.throwIfAborted()
-    const result = await this.call('session/new', {
-      cwd: this.cwd,
-      mcpServers: [],
-    })
-    signal.throwIfAborted()
-    const { sessionId } = result
-    if (
-      typeof sessionId !== 'string' ||
-      !sessionId ||
-      this.sessions.has(sessionId)
+    const session: Session = { configs: [], text: '', cancelled: false }
+    const result = await this.call(
+      'session/new',
+      { cwd: this.cwd, mcpServers: [] },
+      {
+        onResult: ({ sessionId, configOptions }) => {
+          if (
+            typeof sessionId !== 'string' ||
+            !sessionId ||
+            this.sessions.has(sessionId)
+          )
+            throw new Error('Invalid ACP session ID.')
+          session.configs = configs(configOptions)
+          this.sessions.set(sessionId, session)
+        },
+      },
     )
-      throw new Error('Invalid ACP session ID.')
-    const session = {
-      configs: configs(result.configOptions),
-      text: '',
-      cancelled: false,
-      revision: 0,
-    }
-    this.sessions.set(sessionId, session)
+    const sessionId = result.sessionId as string
     try {
+      signal.throwIfAborted()
       const option = session.configs.find(({ category }) => category === 'mode')
       const mode = this.modes.find((mode) =>
         option?.options.some(({ value }) => value === mode),
@@ -458,14 +470,16 @@ export class AcpClient {
     if (!option?.options.some((choice) => choice.value === value))
       throw new Error(`ACP ${category} option is unavailable: ${value}.`)
     if (option.current === value) return
-    const revision = session.revision
-    const result = await this.call('session/set_config_option', {
-      sessionId,
-      configId: option.id,
-      value,
-    })
-    if (revision === session.revision && Array.isArray(result.configOptions))
-      session.configs = configs(result.configOptions)
+    await this.call(
+      'session/set_config_option',
+      { sessionId, configId: option.id, value },
+      {
+        onResult: ({ configOptions }) => {
+          if (Array.isArray(configOptions))
+            session.configs = configs(configOptions)
+        },
+      },
+    )
     if (
       session.configs.find((option) => option.category === category)
         ?.current !== value
@@ -515,8 +529,7 @@ export class AcpClient {
               sessionId,
               prompt: [{ type: 'text', text: withTriageInstructions(prompt) }],
             },
-            timeout,
-            () => this.cancel(sessionId, session),
+            { timeout, onTimeout: () => this.cancel(sessionId, session) },
           )
           const usage = object(result.usage)
           const input = number(usage.inputTokens)
