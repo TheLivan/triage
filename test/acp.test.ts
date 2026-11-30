@@ -30,7 +30,11 @@ lines.on('line', (line) => {
       assert.equal(params.protocolVersion, 1)
       assert.equal(params.clientCapabilities.terminal, false)
       assert.deepEqual(params.clientCapabilities.fs, { readTextFile: false, writeTextFile: false })
-      result(id, { protocolVersion: 1 })
+      result(id, { protocolVersion: 1, authMethods: process.argv[1] === 'cursor' ? [{ id: 'cursor_login' }] : [] })
+      break
+    case 'authenticate':
+      assert.equal(params.methodId, 'cursor_login')
+      send({ id, error: { code: -32000, message: 'auth_required' } })
       break
     case 'session/new':
       assert.deepEqual(params.mcpServers, [])
@@ -231,6 +235,28 @@ for (const [input, error] of [
     ])
   })
 }
+
+test('Cursor handles the advertised login method and reports missing authentication', async (t) => {
+  const child = spawn(process.execPath, ['-e', fixture, 'cursor'])
+  const closed = once(child, 'close')
+  const client = new AcpClient(
+    child,
+    process.cwd(),
+    'Run agent login.',
+    undefined,
+    [],
+    undefined,
+    'cursor_login',
+  )
+  t.after(async () => {
+    client.close()
+    await closed
+  })
+  await assert.rejects(
+    client.initialize(new AbortController().signal),
+    /Authentication required. Run agent login./,
+  )
+})
 
 test('ACP restricts launch commands and rejects relative overrides', async (t) => {
   const signal = new AbortController().signal

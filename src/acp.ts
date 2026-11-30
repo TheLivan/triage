@@ -13,6 +13,13 @@ const commands = {
     install: 'npm install -g @agentclientprotocol/codex-acp',
     modes: ['read-only', 'permission-profile::read-only'],
   },
+  cursor: {
+    binary: 'agent',
+    args: ['acp'],
+    login: 'agent login',
+    install: 'install Cursor CLI',
+    modes: ['normal', 'ask', 'plan'],
+  },
 }
 
 type Agent = keyof typeof commands
@@ -115,6 +122,7 @@ export async function connectAgent(agent: string, signal: AbortSignal) {
       `${command.binary} was not found. To set it up, ${command.install}, then add the binary to PATH or set ${variable} to its absolute path.`,
       command.modes,
       directory,
+      agent === 'cursor' ? 'cursor_login' : undefined,
     )
     try {
       await client.initialize(signal)
