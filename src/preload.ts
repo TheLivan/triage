@@ -1,6 +1,7 @@
 import { contextBridge, ipcRenderer } from 'electron'
 import type { Choice } from './acp.ts'
-import type { Row, RunEstimate } from './triage.ts'
+import type { Row } from './reports.ts'
+import type { RunEstimate } from './triage.ts'
 
 export type { RunEstimate }
 

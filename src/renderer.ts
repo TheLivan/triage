@@ -1,4 +1,4 @@
-type TriageRow = import('./triage.ts').Row
+type TriageRow = import('./reports.ts').Row
 interface Window {
   triage: import('./preload.ts').TriageApi
 }

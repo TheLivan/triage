@@ -11,23 +11,24 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import {
-  buildBatchPrompt,
-  buildPrompt,
-  loadDiagnostics,
+  exportCsv,
   exportResults,
   noUsage,
   schemaVersion,
-  parseAnswer,
-  parseBatchAnswer,
   parseReport,
   parseResults,
-  detectSourceRoot,
   csvHeader,
-  runTriage,
-  sourcePath,
-  sourceSnippet,
-  type AnswerRequest,
   type Row,
+} from '../src/reports.ts'
+import { detectSourceRoot, sourcePath, sourceSnippet } from '../src/sources.ts'
+import {
+  buildBatchPrompt,
+  buildPrompt,
+  loadDiagnostics,
+  parseAnswer,
+  parseBatchAnswer,
+  runTriage,
+  type AnswerRequest,
   type RunEstimate,
   type RunSample,
 } from '../src/triage.ts'
@@ -543,6 +544,10 @@ test('opens legacy CSV with quoted multiline reasons and drive-letter paths', ()
   const record =
     '"V2","2","C:/src/a.cpp:42","Check, again","unsure","low","Missing ""x"".\r\nMore.","done"'
   const { rows } = parseResults(csvHeader + '\r\n' + record + '\r\n', true)
+  rows[0].message = '=formula'
+  const exported = exportCsv(rows)
+  assert.ok(exported.includes(`"'=formula"`))
+  assert.deepEqual(parseResults(exported, true).rows, rows)
   assert.equal(rows[0].file, 'C:/src/a.cpp')
   assert.equal(rows[0].line, 42)
   assert.equal(rows[0].answer?.reason, 'Missing "x".\r\nMore.')
