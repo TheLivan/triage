@@ -1,7 +1,8 @@
 import { app, BrowserWindow, dialog, ipcMain, Menu, MenuItem } from 'electron'
 import { readFile, writeFile } from 'node:fs/promises'
 import { extname, join } from 'node:path'
-import { connectAgent, opencodeGoQuota, type AcpClient } from './acp.ts'
+import { connectAgent, opencodeGoQuota } from './agents.ts'
+import type { AcpClient } from './acp.ts'
 import type { RunEstimate, RunUpdate } from './preload.ts'
 import {
   exportCsv,
@@ -14,13 +15,9 @@ import {
   type Usage,
 } from './reports.ts'
 import { detectSourceRoot, sourceSnippet } from './sources.ts'
-import {
-  addUsage,
-  usageText,
-  goQuotaRows,
-  loadDiagnostics,
-  runTriage,
-} from './triage.ts'
+import { addUsage, usageText, goQuotaRows } from './usage.ts'
+import { loadDiagnostics } from './prompts.ts'
+import { runTriage } from './triage.ts'
 
 const appRoot = app.getAppPath()
 const diagnostics = loadDiagnostics(appRoot)
