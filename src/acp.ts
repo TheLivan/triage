@@ -1,9 +1,18 @@
-import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
+import {
+  execFile,
+  spawn,
+  type ChildProcessWithoutNullStreams,
+} from 'node:child_process'
 import { mkdtemp, realpath, rm, stat } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { isAbsolute, join } from 'node:path'
 import { StringDecoder } from 'node:string_decoder'
-import { withTriageInstructions, type AnswerRequest } from './triage.ts'
+import { promisify } from 'node:util'
+import {
+  parseGoQuota,
+  withTriageInstructions,
+  type AnswerRequest,
+} from './triage.ts'
 
 const commands = {
   codex: {
@@ -123,20 +132,49 @@ async function windowsOpenCode(): Promise<string | undefined> {
   }
 }
 
+async function agentBinary(agent: Agent) {
+  const variable = `TRIAGE_${agent.toUpperCase()}_BIN`
+  const override = process.env[variable]
+  if (override && !isAbsolute(override))
+    throw new Error(`${variable} must be an absolute path.`)
+  return (
+    override ||
+    (agent === 'opencode' &&
+      process.platform === 'win32' &&
+      (await windowsOpenCode())) ||
+    commands[agent].binary
+  )
+}
+
+export async function opencodeGoQuota(signal: AbortSignal) {
+  const deadline = AbortSignal.any([signal, AbortSignal.timeout(5_000)])
+  try {
+    const binary = await agentBinary('opencode')
+    const cwd = await realpath(tmpdir())
+    deadline.throwIfAborted()
+    const { stdout } = await promisify(execFile)(
+      binary,
+      ['api', '--standalone', 'experimental.usage.limits'],
+      {
+        cwd,
+        env: { ...process.env, PWD: cwd },
+        signal: deadline,
+        maxBuffer: 64 * 1024,
+        windowsHide: true,
+      },
+    )
+    return parseGoQuota(JSON.parse(stdout))
+  } catch {
+    return {}
+  }
+}
+
 export async function connectAgent(agent: string, signal: AbortSignal) {
   if (typeof agent !== 'string' || !Object.hasOwn(commands, agent))
     throw new Error('Choose an available ACP agent.')
   const command = commands[agent as Agent]
   const variable = `TRIAGE_${agent.toUpperCase()}_BIN`
-  const override = process.env[variable]
-  if (override && !isAbsolute(override))
-    throw new Error(`${variable} must be an absolute path.`)
-  const binary =
-    override ||
-    (agent === 'opencode' &&
-      process.platform === 'win32' &&
-      (await windowsOpenCode())) ||
-    command.binary
+  const binary = await agentBinary(agent as Agent)
   const env = { ...process.env }
   if (agent === 'codex') env.INITIAL_AGENT_MODE = 'read-only'
   if (agent === 'opencode')
@@ -544,6 +582,42 @@ export class AcpClient {
       throw new Error(`Agent did not apply the ACP ${category} option.`)
   }
 
+  async codexQuota(signal: AbortSignal) {
+    const close = () => this.close()
+    signal.addEventListener('abort', close, { once: true })
+    try {
+      return await this.withSession(signal, async (sessionId, session) => {
+        session.turn = 'active'
+        const result = await this.call(
+          'session/prompt',
+          {
+            sessionId,
+            prompt: [{ type: 'text', text: '/status' }],
+          },
+          {
+            onResult: () => {
+              session.turn = 'finished'
+            },
+          },
+        )
+        if (result.stopReason !== 'end_turn') return []
+        const limits: { label: string; left: number }[] = []
+        for (const line of session.text.split('\n')) {
+          const match =
+            /^\*\*([^*\r\n]{0,60}(?:5h limit|weekly limit|individual spend limit)):\*\* (\d{1,3})% left\b/i.exec(
+              line.trim(),
+            )
+          if (match && Number(match[2]) <= 100)
+            limits.push({ label: match[1], left: Number(match[2]) })
+        }
+        return limits
+      })
+    } finally {
+      signal.removeEventListener('abort', close)
+      this.close()
+    }
+  }
+
   options(model: string, signal: AbortSignal) {
     return this.withSession(signal, async (id, session) => {
       const models = session.configs.find(
@@ -571,7 +645,11 @@ export class AcpClient {
   request(
     model: string,
     effort: string,
-    onPromptUsage: (cost: number | undefined, tokensReported: boolean) => void,
+    onPromptUsage: (
+      cost: number | undefined,
+      tokensReported: boolean,
+      currentModel: string,
+    ) => void,
   ): AnswerRequest {
     return (prompt, signal, onUsage, timeout = 60_000) => {
       if (!signal.aborted && !this.watchedSignals.has(signal)) {
@@ -614,7 +692,12 @@ export class AcpClient {
             )
           return session.text
         } finally {
-          onPromptUsage(session.cost, tokensReported)
+          onPromptUsage(
+            session.cost,
+            tokensReported,
+            session.configs.find(({ category }) => category === 'model')
+              ?.current ?? model,
+          )
         }
       })
     }

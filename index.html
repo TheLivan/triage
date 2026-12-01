@@ -108,6 +108,18 @@
       .workspace { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) minmax(0, 38%); }
     }
     .workspace:has(#detail[hidden]) { grid-template: 1fr / 1fr; }
+    #estimate { width: min(520px, calc(100vw - 32px)); max-height: calc(100dvh - 32px); padding: 24px; color: var(--fg); border-radius: 14px; box-shadow: 0 16px 64px #0004; font-variant-numeric: tabular-nums; }
+    #estimate::backdrop { background: rgb(12 17 23 / 55%); }
+    #estimate h2 { margin: 0; font-size: 22px; line-height: 1.25; }
+    #estimate h3 { margin: 22px 0 8px; font-size: 15px; }
+    #estimate p { margin: 5px 0 0; color: var(--muted); }
+    #estimate dl { display: grid; grid-template-columns: repeat(auto-fit, minmax(100px, 1fr)); gap: 12px; margin: 18px 0 8px; padding: 14px; background: var(--subtle); border: 1px solid var(--border); border-radius: 8px; }
+    #estimate dt, #estimate small { color: var(--muted); font-size: 12px; }
+    #estimate dd { margin: 3px 0 0; font-weight: 650; font-size: 19px; }
+    #estimate th, #estimate td { width: auto; max-width: none; position: static; padding: 7px 8px; text-align: right; white-space: normal; }
+    #estimate th:first-child, #estimate td:first-child { text-align: left; }
+    #estimate form { display: flex; justify-content: flex-end; gap: 8px; margin-top: 20px; }
+    #estimate button { padding: 6px 16px; }
   </style>
   <script defer src="build/renderer.js"></script>
 </head>
@@ -176,5 +188,24 @@
     </div>
     <section id="detail" class="panel" aria-label="Warning details" tabindex="-1"></section>
   </div>
+  <dialog class="panel" id="estimate" aria-labelledby="estimate-title" aria-describedby="estimate-sample">
+    <h2 id="estimate-title"></h2>
+    <p id="estimate-sample"></p>
+    <dl>
+      <div><dt>Input tokens</dt><dd id="estimate-input"></dd></div>
+      <div><dt>Output tokens</dt><dd id="estimate-output"></dd></div>
+      <div><dt>CLI cost</dt><dd id="estimate-cost"></dd></div>
+    </dl>
+    <small id="estimate-notes"></small>
+    <section id="estimate-quota">
+      <h3 id="quota-title"></h3>
+      <table aria-labelledby="quota-title">
+        <thead><tr><th>Period / limit</th><th>Available</th><th id="quota-needed">Est. remaining use</th></tr></thead>
+        <tbody id="quota-rows"></tbody>
+      </table>
+      <p class="hint" id="quota-note"></p>
+    </section>
+    <form method="dialog"><button value="cancel" autofocus>Cancel</button><button class="primary" value="continue">Continue triage</button></form>
+  </dialog>
 </body>
 </html>

@@ -1,11 +1,12 @@
 import { app, BrowserWindow, dialog, ipcMain, Menu, MenuItem } from 'electron'
 import { readFile, writeFile } from 'node:fs/promises'
 import { extname, join } from 'node:path'
-import { connectAgent, type AcpClient } from './acp.ts'
-import type { RunUpdate } from './preload.ts'
+import { connectAgent, opencodeGoQuota, type AcpClient } from './acp.ts'
+import type { RunEstimate, RunUpdate } from './preload.ts'
 import {
   addUsage,
   usageText,
+  goQuotaRows,
   buildPrompt,
   loadDiagnostics,
   detectSourceRoot,
@@ -45,34 +46,59 @@ function previewReport() {
   window.webContents.send('update', { usage: '' })
 }
 
-function formatUsage(scale = 1): string {
+function scaledUsage(scale = 1) {
   const reported =
     usageDetails?.tokensReported ?? Object.values(usage).some(Boolean)
   const cost = usageDetails?.cost
-  return usageText(
-    reported ? addUsage(noUsage, usage, scale) : undefined,
-    cost === undefined ? undefined : cost * scale,
-    usageDetails?.partialTokens,
-    usageDetails?.partialCost,
-  )
+  return {
+    tokens: reported ? addUsage(noUsage, usage, scale) : undefined,
+    cost: cost === undefined ? undefined : cost * scale,
+    partialTokens: usageDetails?.partialTokens,
+    partialCost: usageDetails?.partialCost,
+  }
 }
 
-async function confirmEstimate(
-  billed: number,
-  total: number,
-  estimate: string,
-  signal: AbortSignal,
-): Promise<boolean> {
-  const { response } = await dialog.showMessageBox(window, {
-    type: 'question',
-    buttons: ['Continue', 'Cancel'],
-    defaultId: 0,
-    cancelId: 1,
-    signal,
-    message: `Triage all ${total} warnings?`,
-    detail: `Estimated from ${billed} warnings sent to the model: ${estimate}`,
+function formatUsage() {
+  const { tokens, cost, partialTokens, partialCost } = scaledUsage()
+  return usageText(tokens, cost, partialTokens, partialCost)
+}
+
+async function codexQuota(signal: AbortSignal) {
+  const deadline = AbortSignal.any([signal, AbortSignal.timeout(5_000)])
+  try {
+    const probe = await connectAgent('codex', deadline)
+    return await probe.codexQuota(deadline)
+  } catch {
+    return []
+  }
+}
+
+async function confirmEstimate(estimate: RunEstimate, signal: AbortSignal) {
+  if (signal.aborted) return false
+  const contents = window.webContents
+  return new Promise<boolean>((resolve) => {
+    const finish = (accepted: boolean) => {
+      contents.ipc.removeListener('estimate-answer', answer)
+      contents.removeListener('did-start-loading', cancel)
+      contents.removeListener('render-process-gone', cancel)
+      contents.removeListener('destroyed', cancel)
+      signal.removeEventListener('abort', cancel)
+      resolve(accepted)
+    }
+    const cancel = () => finish(false)
+    const answer = (event: Electron.IpcMainEvent, accepted: unknown) =>
+      finish(event.senderFrame === contents.mainFrame && accepted === true)
+    contents.ipc.once('estimate-answer', answer)
+    contents.once('did-start-loading', cancel)
+    contents.once('render-process-gone', cancel)
+    contents.once('destroyed', cancel)
+    signal.addEventListener('abort', cancel)
+    try {
+      contents.send('update', { estimate } satisfies RunUpdate)
+    } catch {
+      cancel()
+    }
   })
-  return response === 0
 }
 
 ipcMain.handle('open-report', async (_event, saved: boolean) => {
@@ -194,7 +220,13 @@ ipcMain.handle(
       const row = Object.assign(runRows[index], update)
       send({ index, row })
     }
-    const onPromptUsage = (amount: number | undefined, hasTokens: boolean) => {
+    let sampledModel = model
+    const onPromptUsage = (
+      amount: number | undefined,
+      hasTokens: boolean,
+      currentModel: string,
+    ) => {
+      sampledModel = currentModel
       usageDetails ??= {
         tokensReported: false,
         partialTokens: false,
@@ -286,6 +318,12 @@ ipcMain.handle(
         while (!signal.aborted && next < runRows.length) await runBatch()
       }
 
+      const quotaBefore =
+        agent === 'opencode' &&
+        (!model || model.startsWith('opencode-go/')) &&
+        runRows.length > 5
+          ? await opencodeGoQuota(signal)
+          : {}
       let sent: Row[] = []
       while (!signal.aborted && next < runRows.length && !sent.length) {
         await runBatch()
@@ -293,15 +331,35 @@ ipcMain.handle(
       }
       if (!signal.aborted && next < runRows.length) {
         if (sent.every((row) => row.status === 'error')) controller.abort()
-        else if (
-          !(await confirmEstimate(
-            sent.length,
-            runRows.length,
-            formatUsage(runRows.length / sent.length),
+        else {
+          const provider =
+            agent === 'codex'
+              ? 'Codex'
+              : agent === 'opencode' && sampledModel.startsWith('opencode-go/')
+                ? 'OpenCode Go'
+                : undefined
+          const limits =
+            provider === 'Codex'
+              ? await codexQuota(signal)
+              : provider === 'OpenCode Go'
+                ? goQuotaRows(
+                    quotaBefore,
+                    await opencodeGoQuota(signal),
+                    (runRows.length - next) / sent.length,
+                  )
+                : []
+          const accepted = await confirmEstimate(
+            {
+              billed: sent.length,
+              total: runRows.length,
+              ...scaledUsage(runRows.length / sent.length),
+              provider,
+              limits,
+            },
             signal,
-          ).catch(() => false))
-        )
-          controller.abort()
+          ).catch(() => false)
+          if (!accepted) controller.abort()
+        }
       }
       await Promise.all(
         Array.from({ length: Math.min(concurrency, runRows.length) }, worker),
