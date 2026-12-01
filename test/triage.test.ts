@@ -23,9 +23,13 @@ import {
   parseResults,
   detectSourceRoot,
   csvHeader,
+  runTriage,
   sourcePath,
   sourceSnippet,
+  type AnswerRequest,
   type Row,
+  type RunEstimate,
+  type RunSample,
 } from '../src/triage.ts'
 
 const diagnostics = loadDiagnostics(join(import.meta.dirname, '..'))
@@ -550,5 +554,161 @@ test('opens legacy CSV with quoted multiline reasons and drive-letter paths', ()
     parseResults(csvHeader + '\r\n' + note + '\r\n', true).rows[0].answer
       ?.verdict,
     'note',
+  )
+})
+
+const timeoutError = () =>
+  Object.assign(new Error('ACP request timed out.'), { name: 'TimeoutError' })
+
+function runRows(warnings: { message: string }[]): Row[] {
+  return parseReport(
+    JSON.stringify({
+      warnings: warnings.map(({ message }, index) => ({
+        code: 'V6001',
+        level: 1,
+        message,
+        positions: [{ file: 'main.cpp', line: index + 1 }],
+      })),
+    }),
+  ).map((warning) => ({ ...warning, status: 'pending' }))
+}
+
+test('runs a probe batch, confirms the estimate, then stops the rest', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'triage-run-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  await writeFile(
+    join(root, 'main.cpp'),
+    Array.from({ length: 40 }, (_, i) => `int value${i + 1};`).join('\n'),
+  )
+  const rows = runRows(
+    Array.from({ length: 10 }, (_, i) => ({ message: `W${i + 1}` })),
+  )
+
+  const controller = new AbortController()
+  const prompts: { prompt: string; timeout?: number }[] = []
+  const samples: RunSample[] = []
+  let estimate: RunEstimate | undefined
+  const request: AnswerRequest = async (prompt, _signal, _onUsage, timeout) => {
+    prompts.push({ prompt, timeout })
+    if (!prompt.startsWith('Triage each warning'))
+      throw new Error('Unexpected single request.')
+    if (prompts.length === 2) {
+      controller.abort()
+      throw timeoutError()
+    }
+    const ids = [...prompt.matchAll(/^### id=(\d+)$/gm)].map((match) =>
+      Number(match[1]),
+    )
+    return JSON.stringify(
+      ids.map((id) => ({
+        id,
+        verdict: 'note',
+        confidence: 'high',
+        reason: `W${id} is fine.`,
+      })),
+    )
+  }
+
+  await runTriage({
+    request,
+    rows,
+    root,
+    diagnostics,
+    concurrency: 1,
+    signal: controller.signal,
+    abort: () => controller.abort(),
+    onRow: () => {},
+    onUsage: () => {},
+    estimate: async (sample) => {
+      samples.push(sample)
+      return {
+        provider: 'Codex',
+        tokens: { ...noUsage, input: 900 },
+        limits: [],
+      }
+    },
+    confirm: async (value) => {
+      estimate = value
+      return true
+    },
+  })
+
+  assert.deepEqual(samples, [{ billed: 5, total: 10, remaining: 5 }])
+  assert.equal(estimate?.billed, 5)
+  assert.equal(estimate?.total, 10)
+  assert.equal(estimate?.tokens?.input, 900)
+  assert.equal(estimate?.provider, 'Codex')
+  assert.equal(prompts.length, 2)
+  assert.equal(prompts[0].timeout, 140_000)
+  assert.match(prompts[0].prompt, /### id=5/)
+  assert.deepEqual(
+    rows.map((row) => row.status),
+    [
+      'done',
+      'done',
+      'done',
+      'done',
+      'done',
+      'stopped',
+      'stopped',
+      'stopped',
+      'stopped',
+      'stopped',
+    ],
+  )
+})
+
+test('falls back to single requests when a batch times out and retries one', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'triage-run-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  await writeFile(join(root, 'main.cpp'), 'one\ntwo\nthree')
+  const rows = runRows([{ message: 'W1' }, { message: 'W2' }])
+
+  const requests: string[] = []
+  let retried = false
+  const request: AnswerRequest = async (prompt) => {
+    requests.push(prompt)
+    if (prompt.startsWith('Triage each warning')) throw timeoutError()
+    const message = /^Message: (W\d+)$/m.exec(prompt)?.[1]
+    if (message === 'W1' && !retried) {
+      retried = true
+      throw timeoutError()
+    }
+    return JSON.stringify({
+      verdict: 'note',
+      confidence: 'high',
+      reason: `${message} is fine.`,
+    })
+  }
+  let asked = false
+
+  await runTriage({
+    request,
+    rows,
+    root,
+    diagnostics,
+    concurrency: 1,
+    signal: new AbortController().signal,
+    abort: () => {},
+    onRow: () => {},
+    onUsage: () => {},
+    estimate: async () => {
+      asked = true
+      return { limits: [] }
+    },
+    confirm: async () => {
+      asked = true
+      return true
+    },
+  })
+
+  assert.equal(asked, false)
+  assert.equal(requests.length, 4)
+  assert.match(requests[0], /^Triage each warning/)
+  for (const request of requests.slice(1))
+    assert.match(request, /^Warning: V6001/)
+  assert.deepEqual(
+    rows.map((row) => row.status),
+    ['done', 'done'],
   )
 })

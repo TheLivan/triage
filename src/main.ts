@@ -7,7 +7,6 @@ import {
   addUsage,
   usageText,
   goQuotaRows,
-  buildPrompt,
   loadDiagnostics,
   detectSourceRoot,
   csvHeader,
@@ -15,10 +14,8 @@ import {
   parseResults,
   noUsage,
   parseReport,
+  runTriage,
   sourceSnippet,
-  triage,
-  triageBatch,
-  type BatchItem,
   type Row,
   type Usage,
   type UsageDetails,
@@ -215,11 +212,6 @@ ipcMain.handle(
         if (!window.isDestroyed()) window.webContents.send('update', update)
       } catch {}
     }
-    let runRows: Row[] = []
-    const updateRow = (index: number, update: Partial<Row>) => {
-      const row = Object.assign(runRows[index], update)
-      send({ index, row })
-    }
     let sampledModel = model
     const onPromptUsage = (
       amount: number | undefined,
@@ -241,14 +233,6 @@ ipcMain.handle(
     const onUsage = (call: Usage) => {
       usage = addUsage(usage, call)
     }
-    const fail = (index: number, error: unknown) => {
-      if (!signal.aborted) {
-        updateRow(index, {
-          status: 'error',
-          error: error instanceof Error ? error.message : String(error),
-        })
-      }
-    }
 
     try {
       active = await connectAgent(agent, signal)
@@ -262,76 +246,26 @@ ipcMain.handle(
       rows = warnings
         .filter((warning) => warning.level <= maxLevel)
         .map((warning) => ({ ...warning, status: 'pending' }))
-      runRows = rows
       send({ rows })
-
-      let next = 0
-      const runBatch = async () => {
-        const end = Math.min(next + 5, runRows.length)
-        const start = next
-        next = end
-        const batch: BatchItem[] = []
-        for (let id = start; id < end; id++)
-          updateRow(id, { status: 'running' })
-        for (let id = start; id < end && !signal.aborted; id++) {
-          const row = runRows[id]
-          try {
-            row.snippet = await sourceSnippet(projectRoot, row)
-            batch.push({
-              id,
-              prompt: buildPrompt(row, row.snippet, diagnostics),
-            })
-          } catch (error) {
-            fail(id, error)
-          }
-        }
-        if (signal.aborted || !batch.length) return
-
-        const batchable =
-          batch.length > 1 &&
-          Buffer.byteLength(batch.map(({ prompt }) => prompt).join('')) <
-            100_000
-        let answers
-        try {
-          answers = batchable
-            ? await triageBatch(request, batch, signal, onUsage)
-            : new Map()
-        } catch (error) {
-          for (const { id } of batch) fail(id, error)
-          return
-        }
-        if (signal.aborted) return
-        for (const [id, answer] of answers)
-          updateRow(id, { status: 'done', answer })
-        for (const { id, prompt } of batch) {
-          if (signal.aborted) return
-          if (answers.has(id)) continue
-          try {
-            const answer = await triage(request, prompt, signal, onUsage)
-            if (!signal.aborted) updateRow(id, { status: 'done', answer })
-          } catch (error) {
-            fail(id, error)
-          }
-        }
-      }
-      const worker = async () => {
-        while (!signal.aborted && next < runRows.length) await runBatch()
-      }
 
       const quotaBefore =
         agent === 'opencode' &&
         (!model || model.startsWith('opencode-go/')) &&
-        runRows.length > 5
+        rows.length > 5
           ? await opencodeGoQuota(signal)
           : {}
-      let sent: Row[] = []
-      while (!signal.aborted && next < runRows.length && !sent.length) {
-        await runBatch()
-        sent = runRows.slice(0, next).filter((row) => row.snippet !== undefined)
-      }
-      if (!signal.aborted && next < runRows.length) {
-        if (sent.every((row) => row.status === 'error')) controller.abort()
-        else {
+
+      await runTriage({
+        request,
+        rows,
+        root: projectRoot,
+        diagnostics,
+        concurrency,
+        signal,
+        abort: () => controller.abort(),
+        onRow: (index, row) => send({ index, row }),
+        onUsage,
+        estimate: async ({ billed, total, remaining }) => {
           const provider =
             agent === 'codex'
               ? 'Codex'
@@ -345,36 +279,19 @@ ipcMain.handle(
                 ? goQuotaRows(
                     quotaBefore,
                     await opencodeGoQuota(signal),
-                    (runRows.length - next) / sent.length,
+                    remaining / billed,
                   )
                 : []
-          const accepted = await confirmEstimate(
-            {
-              billed: sent.length,
-              total: runRows.length,
-              ...scaledUsage(runRows.length / sent.length),
-              provider,
-              limits,
-            },
-            signal,
-          ).catch(() => false)
-          if (!accepted) controller.abort()
-        }
-      }
-      await Promise.all(
-        Array.from({ length: Math.min(concurrency, runRows.length) }, worker),
-      )
+          return { ...scaledUsage(total / billed), provider, limits }
+        },
+        confirm: (estimate) =>
+          confirmEstimate(estimate, signal).catch(() => false),
+      })
     } catch (error) {
       if (!signal.aborted) throw error
     } finally {
       active?.close()
       active = undefined
-      if (signal.aborted) {
-        runRows.forEach((row, index) => {
-          if (row.status === 'pending' || row.status === 'running')
-            updateRow(index, { status: 'stopped' })
-        })
-      }
       run = undefined
     }
   },

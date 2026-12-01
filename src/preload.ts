@@ -1,17 +1,8 @@
 import { contextBridge, ipcRenderer } from 'electron'
 import type { Choice } from './acp.ts'
-import type { Row, Usage } from './triage.ts'
+import type { Row, RunEstimate } from './triage.ts'
 
-export type RunEstimate = {
-  billed: number
-  total: number
-  tokens?: Usage
-  cost?: number
-  partialCost?: boolean
-  partialTokens?: boolean
-  provider?: 'OpenCode Go' | 'Codex'
-  limits: { label: string; left: number; estimate?: string }[]
-}
+export type { RunEstimate }
 
 export type RunUpdate =
   | { estimate: RunEstimate }
