@@ -1,9 +1,23 @@
 import { contextBridge, ipcRenderer } from 'electron'
 import type { Choice } from './acp.ts'
-import type { Row } from './triage.ts'
+import type { Row, Usage } from './triage.ts'
+
+export type RunEstimate = {
+  billed: number
+  total: number
+  tokens?: Usage
+  cost?: number
+  partialCost?: boolean
+  partialTokens?: boolean
+  provider?: 'OpenCode Go' | 'Codex'
+  limits: { label: string; left: number; estimate?: string }[]
+}
 
 export type RunUpdate =
-  { rows: Row[] } | { index: number; row: Row } | { usage: string }
+  | { estimate: RunEstimate }
+  | { rows: Row[] }
+  | { index: number; row: Row }
+  | { usage: string }
 
 export type TriageApi = {
   openReport: (
@@ -23,6 +37,7 @@ export type TriageApi = {
     concurrency: number,
     maxLevel: number,
   ) => Promise<void>
+  answerEstimate: (accepted: boolean) => void
   stop: () => void
   onUpdate: (listener: (update: RunUpdate) => void) => void
   save: (format: 'csv' | 'json') => Promise<void>
@@ -38,6 +53,7 @@ contextBridge.exposeInMainWorld('triage', {
   options: (agent, model) => ipcRenderer.invoke('options', agent, model),
   start: (agent, model, effort, concurrency, maxLevel) =>
     ipcRenderer.invoke('start', agent, model, effort, concurrency, maxLevel),
+  answerEstimate: (accepted) => ipcRenderer.send('estimate-answer', accepted),
   stop: () => ipcRenderer.send('stop'),
   onUpdate: (listener) => {
     ipcRenderer.on('update', (_event, update: RunUpdate) => listener(update))

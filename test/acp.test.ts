@@ -4,7 +4,13 @@ import { once } from 'node:events'
 import { setImmediate as yieldToIO } from 'node:timers/promises'
 import { test, type TestContext } from 'node:test'
 import { AcpClient, connectAgent } from '../src/acp.ts'
-import { triage, usageText, withTriageInstructions } from '../src/triage.ts'
+import {
+  goQuotaRows,
+  parseGoQuota,
+  triage,
+  usageText,
+  withTriageInstructions,
+} from '../src/triage.ts'
 
 const fixture = String.raw`
 const assert = require('node:assert/strict')
@@ -47,7 +53,7 @@ lines.on('line', (line) => {
     case 'session/new':
       if (process.argv[1] === 'close') assert.equal(next, lastClosed)
       assert.deepEqual(params.mcpServers, [])
-      if (process.argv[1] === 'slow-cancel') assert.equal(prompts.size, 0)
+      if (['slow-cancel', 'slow-status'].includes(process.argv[1])) assert.equal(prompts.size, 0)
       if (process.argv[1] === 'paused-stdin' && next === 1) {
         lines.pause()
         const control = (message) => {
@@ -77,7 +83,8 @@ lines.on('line', (line) => {
         )
         break
       }
-      result(id, { sessionId: String(++next), configOptions: process.argv[1] === 'defaults' ? [] : [model('fast')] })
+      const current = process.argv[1] === 'go-default' ? 'opencode-go/test' : 'fast'
+      result(id, { sessionId: String(++next), configOptions: process.argv[1] === 'defaults' ? [] : [model(current)] })
       break
     case 'session/set_config_option': {
       const options = [model('slow'), effort(params.configId === 'effort-id' ? params.value : 'low')]
@@ -87,6 +94,14 @@ lines.on('line', (line) => {
     }
     case 'session/prompt': {
       const { sessionId, prompt } = params
+      if (prompt[0].text === '/status') {
+        if (process.argv[1] === 'slow-status') {
+          prompts.set(sessionId, { id })
+          return
+        }
+        text(sessionId, '**Account:** private\n**Context window:** 78% used\n**5h limit:** 0% left (resets 12:00)\n**Weekly limit:** 94% left\n**Codex individual spend limit:** 0% left (resets Dec 1)\n**Other 5h limit:** 123% left')
+        return result(id, { stopReason: 'end_turn' })
+      }
       assert.match(prompt[0].text, /false_positive/)
       const input = prompt[0].text.split('\n').at(-1)
       if (input === 'exit') process.exit(7)
@@ -189,6 +204,63 @@ async function mock(t: TestContext, mode = '') {
   return { child, client, closed, controller, signal: controller.signal }
 }
 
+test('Go quota scales the sample to remaining warnings for each window', () => {
+  const before = parseGoQuota({
+    data: {
+      go: {
+        rolling: { percent: 5 },
+        weekly: { percent: 20 },
+        monthly: { percent: 101 },
+      },
+    },
+  })
+  const after = parseGoQuota({
+    data: {
+      go: {
+        rolling: { percent: 7 },
+        weekly: { percent: 20 },
+        monthly: { percent: 30 },
+      },
+    },
+  })
+  assert.deepEqual(goQuotaRows(before, after, 3), [
+    { label: '5h', left: 93, estimate: '~6%' },
+    { label: 'weekly', left: 80, estimate: '<3%' },
+    { label: 'monthly', left: 70, estimate: 'Unavailable' },
+  ])
+  before['5h']!.resetsAt = 1
+  assert.equal(goQuotaRows(before, after, 3)[0].estimate, 'Unavailable')
+  assert.deepEqual(goQuotaRows(before, parseGoQuota(null), 3), [])
+})
+
+test('Codex status displays only valid quota percentages', async (t) => {
+  const { client, signal } = await mock(t)
+  assert.deepEqual(await client.codexQuota(signal), [
+    { label: '5h limit', left: 0 },
+    { label: 'Weekly limit', left: 94 },
+    { label: 'Codex individual spend limit', left: 0 },
+  ])
+})
+
+test('a timed-out quota probe exits while triage continues', async (t) => {
+  const { client, signal } = await mock(t)
+  const probe = await mock(t, 'slow-status')
+  await assert.rejects(probe.client.codexQuota(AbortSignal.timeout(100)))
+  await probe.closed
+  const request = client.request('', '', () => {})
+  assert.match(await request('default', signal, () => {}), /"note"/)
+})
+
+test('prompt usage identifies the default model from the working session', async (t) => {
+  const { client, signal } = await mock(t, 'go-default')
+  let model
+  const request = client.request('', '', (_cost, _tokens, current) => {
+    model = current
+  })
+  await request('default', signal, () => {})
+  assert.equal(model, 'opencode-go/test')
+})
+
 test('ACP releases completed and failed sessions when supported', async (t) => {
   const { client, signal } = await mock(t, 'close')
   await client.options('', signal)
@@ -257,7 +329,11 @@ test('usage display labels partial data and retains a reported zero', () => {
   )
   assert.equal(
     usageText({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, 0),
-    'Tokens: 0 in / 0 out · $0.0000',
+    'Tokens: 0 in / 0 out · CLI reported $0. Check your plan for actual charges.',
+  )
+  assert.equal(
+    usageText(undefined, 0.000001),
+    'Token estimate unavailable · < $0.0001',
   )
   assert.equal(
     usageText(undefined),
