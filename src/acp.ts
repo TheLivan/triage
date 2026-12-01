@@ -10,6 +10,7 @@ import { StringDecoder } from 'node:string_decoder'
 import { promisify } from 'node:util'
 import {
   parseGoQuota,
+  triageInstructions,
   withTriageInstructions,
   type AnswerRequest,
 } from './triage.ts'
@@ -179,6 +180,15 @@ export async function connectAgent(agent: string, signal: AbortSignal) {
   if (agent === 'codex') env.INITIAL_AGENT_MODE = 'read-only'
   if (agent === 'opencode')
     env.OPENCODE_CONFIG_CONTENT = JSON.stringify({
+      default_agent: 'triage',
+      agent: {
+        triage: {
+          mode: 'primary',
+          description: 'PVS-Studio warning triage',
+          prompt: triageInstructions,
+          tools: { '*': false },
+        },
+      },
       permission: { '*': 'deny' },
     })
   const directory = await mkdtemp(join(tmpdir(), 'triage-acp-'))
@@ -199,6 +209,7 @@ export async function connectAgent(agent: string, signal: AbortSignal) {
       command.modes,
       directory,
       agent === 'cursor' ? 'cursor_login' : undefined,
+      agent === 'opencode' ? (prompt) => prompt : withTriageInstructions,
     )
     try {
       await client.initialize(signal)
@@ -230,6 +241,7 @@ export class AcpClient {
   private login: string
   private modes: string[]
   private authMethod?: string
+  private preparePrompt: (prompt: string) => string
 
   constructor(
     child: ChildProcessWithoutNullStreams,
@@ -239,12 +251,14 @@ export class AcpClient {
     modes: string[] = [],
     directory?: string,
     authMethod?: string,
+    preparePrompt = withTriageInstructions,
   ) {
     this.child = child
     this.cwd = cwd
     this.login = login
     this.modes = modes
     this.authMethod = authMethod
+    this.preparePrompt = preparePrompt
     const decoder = new StringDecoder('utf8')
     let line = ''
     let stderr = ''
@@ -668,7 +682,7 @@ export class AcpClient {
             'session/prompt',
             {
               sessionId,
-              prompt: [{ type: 'text', text: withTriageInstructions(prompt) }],
+              prompt: [{ type: 'text', text: this.preparePrompt(prompt) }],
             },
             {
               timeout,
