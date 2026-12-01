@@ -4,21 +4,22 @@ import { extname, join } from 'node:path'
 import { connectAgent, opencodeGoQuota, type AcpClient } from './acp.ts'
 import type { RunEstimate, RunUpdate } from './preload.ts'
 import {
-  addUsage,
-  usageText,
-  goQuotaRows,
-  loadDiagnostics,
-  detectSourceRoot,
-  csvHeader,
+  exportCsv,
   exportResults,
   parseResults,
   noUsage,
   parseReport,
-  runTriage,
-  sourceSnippet,
   type Row,
-  type Usage,
   type UsageDetails,
+  type Usage,
+} from './reports.ts'
+import { detectSourceRoot, sourceSnippet } from './sources.ts'
+import {
+  addUsage,
+  usageText,
+  goQuotaRows,
+  loadDiagnostics,
+  runTriage,
 } from './triage.ts'
 
 const appRoot = app.getAppPath()
@@ -299,13 +300,6 @@ ipcMain.handle(
 
 ipcMain.on('stop', () => run?.abort())
 
-function csvCell(value: string | number | undefined): string {
-  let text = String(value ?? '')
-  if (typeof value === 'string' && /^(?:\s*[=+\-@]|[\t\r\n])/.test(text))
-    text = "'" + text
-  return '"' + text.replaceAll('"', '""') + '"'
-}
-
 ipcMain.handle('save', async (_event, format: string) => {
   if (format !== 'json' && format !== 'csv')
     throw new Error('Choose CSV or JSON.')
@@ -321,25 +315,7 @@ ipcMain.handle('save', async (_event, format: string) => {
     return
   }
 
-  const records = rows.map((row) =>
-    [
-      row.code,
-      row.level,
-      `${row.file}:${row.line}`,
-      row.message,
-      row.answer?.verdict,
-      row.answer?.confidence,
-      row.answer?.reason ?? row.error,
-      row.status,
-    ]
-      .map(csvCell)
-      .join(','),
-  )
-  await writeFile(
-    filePath,
-    [csvHeader, ...records].join('\r\n') + '\r\n',
-    'utf8',
-  )
+  await writeFile(filePath, exportCsv(rows), 'utf8')
 })
 
 app
