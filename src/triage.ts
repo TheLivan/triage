@@ -597,3 +597,145 @@ export async function triage(
     }
   }
 }
+
+export type RunEstimate = {
+  billed: number
+  total: number
+  tokens?: Usage
+  cost?: number
+  partialCost?: boolean
+  partialTokens?: boolean
+  provider?: 'OpenCode Go' | 'Codex'
+  limits: { label: string; left: number; estimate?: string }[]
+}
+
+export type RunEstimateDetails = Omit<RunEstimate, 'billed' | 'total'>
+
+export type RunSample = { billed: number; total: number; remaining: number }
+
+export type TriageRun = {
+  request: AnswerRequest
+  rows: Row[]
+  root: string
+  diagnostics: ReadonlyMap<string, string>
+  concurrency: number
+  signal: AbortSignal
+  abort: () => void
+  onRow: (index: number, row: Row) => void
+  onUsage: (usage: Usage) => void
+  estimate: (sample: RunSample) => Promise<RunEstimateDetails>
+  confirm: (estimate: RunEstimate) => Promise<boolean>
+}
+
+const batchSize = 5
+
+export async function runTriage({
+  request,
+  rows,
+  root,
+  diagnostics,
+  concurrency,
+  signal,
+  abort,
+  onRow,
+  onUsage,
+  estimate,
+  confirm,
+}: TriageRun) {
+  const updateRow = (index: number, update: Partial<Row>) => {
+    onRow(index, Object.assign(rows[index], update))
+  }
+  const fail = (index: number, error: unknown) => {
+    if (!signal.aborted) {
+      updateRow(index, {
+        status: 'error',
+        error: error instanceof Error ? error.message : String(error),
+      })
+    }
+  }
+
+  let next = 0
+  const runBatch = async () => {
+    const start = next
+    next = Math.min(next + batchSize, rows.length)
+    const batch: BatchItem[] = []
+    for (let id = start; id < next; id++) updateRow(id, { status: 'running' })
+    for (let id = start; id < next && !signal.aborted; id++) {
+      const row = rows[id]
+      try {
+        row.snippet = await sourceSnippet(root, row)
+        batch.push({
+          id,
+          prompt: buildPrompt(row, row.snippet, diagnostics),
+        })
+      } catch (error) {
+        fail(id, error)
+      }
+    }
+    if (signal.aborted || !batch.length) return
+
+    const batchable =
+      batch.length > 1 &&
+      Buffer.byteLength(batch.map(({ prompt }) => prompt).join('')) < 100_000
+    let answers: Map<number, Answer>
+    try {
+      answers = batchable
+        ? await triageBatch(request, batch, signal, onUsage)
+        : new Map()
+    } catch (error) {
+      for (const { id } of batch) fail(id, error)
+      return
+    }
+    if (signal.aborted) return
+    for (const [id, answer] of answers)
+      updateRow(id, { status: 'done', answer })
+    for (const { id, prompt } of batch) {
+      if (signal.aborted) return
+      if (answers.has(id)) continue
+      try {
+        const answer = await triage(request, prompt, signal, onUsage)
+        if (!signal.aborted) updateRow(id, { status: 'done', answer })
+      } catch (error) {
+        fail(id, error)
+      }
+    }
+  }
+
+  try {
+    let sent: Row[] = []
+    while (!signal.aborted && next < rows.length && !sent.length) {
+      await runBatch()
+      sent = rows.slice(0, next).filter((row) => row.snippet !== undefined)
+    }
+    if (!signal.aborted && next < rows.length) {
+      if (sent.every((row) => row.status === 'error')) abort()
+      else {
+        const sample = {
+          billed: sent.length,
+          total: rows.length,
+          remaining: rows.length - next,
+        }
+        const details = await estimate(sample)
+        const accepted = await confirm({
+          billed: sample.billed,
+          total: sample.total,
+          ...details,
+        }).catch(() => false)
+        if (!accepted) abort()
+      }
+    }
+    const worker = async () => {
+      while (!signal.aborted && next < rows.length) await runBatch()
+    }
+    await Promise.all(
+      Array.from({ length: Math.min(concurrency, rows.length) }, worker),
+    )
+  } finally {
+    if (signal.aborted) {
+      rows.forEach((row, index) => {
+        if (row.status === 'pending' || row.status === 'running')
+          updateRow(index, { status: 'stopped' })
+      })
+    }
+  }
+}
