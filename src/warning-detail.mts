@@ -1,0 +1,168 @@
+import type { Row as TriageRow } from './reports.ts'
+const detail = document.querySelector<HTMLElement>('#detail')
+
+let detailIndex = -2
+let detailKey = ''
+
+export const locationText = (row: TriageRow) => `${row.file}:${row.line}`
+const statusLabels: Record<TriageRow['status'], string> = {
+  pending: 'not assessed',
+  running: 'running',
+  done: 'done',
+  error: 'failed',
+  stopped: 'stopped',
+}
+const verdictExplanations: Record<string, string> = {
+  bug: 'Likely a real defect: the model found an input or a state in which this code misbehaves.',
+  false_positive:
+    'Likely a false positive: the model found a reason this warning does not apply to the code.',
+  note: 'A remark: the model found the analyzer right, and the cited lines show the described behavior is correct. Whether to keep the code as is is the owner\u2019s call.',
+  unsure:
+    'Not enough context to decide: the model could not confirm or rule out a real defect.',
+}
+const statusExplanations: Record<TriageRow['status'], string> = {
+  pending: 'Waiting to be triaged.',
+  running: 'The model is analyzing this warning now.',
+  stopped: 'Triage stopped before this warning was assessed.',
+  done: 'The model returned no assessment for this warning.',
+  error:
+    'This warning could not be processed, so no model verdict is available. This is a processing failure, not an assessment of the code.',
+}
+
+export function element<K extends keyof HTMLElementTagNameMap>(
+  tag: K,
+  className = '',
+  text = '',
+) {
+  const node = document.createElement(tag)
+  if (className) node.className = className
+  if (text) node.textContent = text
+  return node
+}
+
+export function assessment(row: TriageRow) {
+  const verdict = row.answer?.verdict
+  return verdict
+    ? { className: verdict, text: verdict.replaceAll('_', ' ') }
+    : { className: row.status, text: statusLabels[row.status] }
+}
+
+export function renderDetail(
+  selected: number,
+  row: TriageRow | undefined,
+  root: string | null,
+  saved: boolean,
+  busy: boolean,
+) {
+  if (!detail) return
+  const key = row ? JSON.stringify([row, root, saved]) : 'empty'
+  if (selected === detailIndex && key === detailKey) return
+  const scroll = selected === detailIndex ? detail.scrollTop : 0
+  detailIndex = selected
+  detailKey = key
+
+  detail.hidden = !row
+  if (!row) {
+    detail.replaceChildren()
+    return
+  }
+
+  const verdict = assessment(row)
+  const title = element('h2')
+  title.append(
+    element('span', `badge ${verdict.className}`, verdict.text),
+    document.createTextNode(` ${row.code} · level ${row.level}`),
+  )
+
+  const meta = element('dl', 'meta')
+  const define = (term: string, value: string) =>
+    meta.append(element('dt', '', term), element('dd', '', value))
+  define('Location', locationText(row))
+  if (row.answer) define('Model confidence', row.answer.confidence)
+
+  const context = row.snippet
+    ? element('pre')
+    : element(
+        'p',
+        '',
+        row.status === 'pending' || row.status === 'running'
+          ? 'The source context has not been loaded yet.'
+          : 'The source context is unavailable.',
+      )
+  if (row.snippet) {
+    for (const line of row.snippet.split('\n')) {
+      context.append(
+        element('span', line.startsWith('>>') ? 'target' : '', line),
+      )
+    }
+  }
+
+  if (saved && !row.snippet)
+    context.textContent = 'Source code was not included in this export.'
+  if (!saved && !busy && root && row.status === 'pending') {
+    const index = selected
+    void window.triage
+      .context(index)
+      .then((snippet) => {
+        if (!snippet) return
+        const pre = element('pre')
+        for (const line of snippet.split('\n'))
+          pre.append(
+            element('span', line.startsWith('>>') ? 'target' : '', line),
+          )
+        context.replaceWith(pre)
+      })
+      .catch(() => {
+        context.textContent = 'Source context is unavailable in this folder.'
+      })
+  }
+  const nodes: Node[] = [title, element('p', '', row.message), meta]
+  nodes.push(element('h3', '', 'Code context'), context)
+  nodes.push(
+    element(
+      'h3',
+      '',
+      row.status === 'error' && !row.answer
+        ? 'Processing failure'
+        : 'Model assessment',
+    ),
+  )
+  if (row.answer) {
+    nodes.push(element('p', '', verdictExplanations[row.answer.verdict]))
+    nodes.push(
+      element(
+        'p',
+        '',
+        row.answer.verdict === 'unsure'
+          ? `What is missing: ${row.answer.reason}`
+          : `Why: ${row.answer.reason}`,
+      ),
+    )
+  } else if (row.status === 'error') {
+    nodes.push(element('p', '', statusExplanations.error))
+    nodes.push(
+      element('p', 'error', row.error ?? 'No error details were reported.'),
+    )
+  } else {
+    nodes.push(element('p', '', statusExplanations[row.status]))
+  }
+
+  if (row.positions.length > 1) {
+    nodes.push(element('h3', '', 'Analyzer positions'))
+    const list = element('ul')
+    for (const position of row.positions) {
+      const primary = position.file === row.file && position.line === row.line
+      list.append(
+        element(
+          'li',
+          '',
+          `${position.file}:${position.line}${primary ? ' (primary)' : ''}`,
+        ),
+      )
+    }
+    nodes.push(list)
+  }
+
+  detail.replaceChildren(...nodes)
+  detail.scrollTop = scroll
+}

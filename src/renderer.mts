@@ -1,6 +1,15 @@
+import {
+  renderDetail,
+  locationText,
+  assessment,
+  element,
+} from './warning-detail.mts'
+import { estimateDialog, showEstimate } from './estimate-dialog.mts'
 type TriageRow = import('./reports.ts').Row
-interface Window {
-  triage: import('./preload.ts').TriageApi
+declare global {
+  interface Window {
+    triage: import('./preload.ts').TriageApi
+  }
 }
 const api: Window['triage'] = window.triage
 
@@ -39,8 +48,6 @@ const headers = Array.from(
 )
 const exportFormat = document.querySelector<HTMLSelectElement>('#export')!
 const results = document.querySelector<HTMLElement>('.results')
-const detail = document.querySelector<HTMLElement>('#detail')
-
 let rows: TriageRow[] = []
 let busy = false
 let dialogOpen = false
@@ -51,10 +58,6 @@ let direction = 1
 let frame = 0
 let verdictFilter = ''
 let phase: 'idle' | 'running' | 'finished' = 'idle'
-let detailIndex = -2
-let detailKey = ''
-
-const locationText = (row: TriageRow) => `${row.file}:${row.line}`
 const verdictText = (row: TriageRow) => row.answer?.verdict ?? row.status
 const collator = new Intl.Collator(undefined, { numeric: true })
 const columns: Array<(row: TriageRow) => string | number> = [
@@ -63,48 +66,6 @@ const columns: Array<(row: TriageRow) => string | number> = [
   locationText,
   verdictText,
 ]
-
-const statusLabels: Record<TriageRow['status'], string> = {
-  pending: 'not assessed',
-  running: 'running',
-  done: 'done',
-  error: 'failed',
-  stopped: 'stopped',
-}
-const verdictExplanations: Record<string, string> = {
-  bug: 'Likely a real defect: the model found an input or a state in which this code misbehaves.',
-  false_positive:
-    'Likely a false positive: the model found a reason this warning does not apply to the code.',
-  note: 'A remark: the model found the analyzer right, and the cited lines show the described behavior is correct. Whether to keep the code as is is the owner\u2019s call.',
-  unsure:
-    'Not enough context to decide: the model could not confirm or rule out a real defect.',
-}
-const statusExplanations: Record<TriageRow['status'], string> = {
-  pending: 'Waiting to be triaged.',
-  running: 'The model is analyzing this warning now.',
-  stopped: 'Triage stopped before this warning was assessed.',
-  done: 'The model returned no assessment for this warning.',
-  error:
-    'This warning could not be processed, so no model verdict is available. This is a processing failure, not an assessment of the code.',
-}
-
-function element<K extends keyof HTMLElementTagNameMap>(
-  tag: K,
-  className = '',
-  text = '',
-) {
-  const node = document.createElement(tag)
-  if (className) node.className = className
-  if (text) node.textContent = text
-  return node
-}
-
-function assessment(row: TriageRow) {
-  const verdict = row.answer?.verdict
-  return verdict
-    ? { className: verdict, text: verdict.replaceAll('_', ' ') }
-    : { className: row.status, text: statusLabels[row.status] }
-}
 
 function controls() {
   const opened = !!reportPath.textContent
@@ -217,7 +178,13 @@ function paint() {
   table.replaceChildren(body)
   if (results) results.scrollTop = scroll
   if (hadFocus) focusRow(selected, false)
-  renderDetail()
+  renderDetail(
+    selected,
+    rows[selected],
+    rootPath.getAttribute('title'),
+    saved,
+    busy,
+  )
 }
 
 function focusRow(index: number, scroll: boolean) {
@@ -238,123 +205,6 @@ function select(index: number, scroll: boolean) {
   selected = index
   paint()
   focusRow(index, scroll)
-}
-
-function renderDetail() {
-  if (!detail) return
-  const row = rows[selected]
-  const key = row
-    ? JSON.stringify([row, rootPath.getAttribute('title'), saved])
-    : 'empty'
-  if (selected === detailIndex && key === detailKey) return
-  const scroll = selected === detailIndex ? detail.scrollTop : 0
-  detailIndex = selected
-  detailKey = key
-
-  detail.hidden = !row
-  if (!row) {
-    detail.replaceChildren()
-    return
-  }
-
-  const verdict = assessment(row)
-  const title = element('h2')
-  title.append(
-    element('span', `badge ${verdict.className}`, verdict.text),
-    document.createTextNode(` ${row.code} · level ${row.level}`),
-  )
-
-  const meta = element('dl', 'meta')
-  const define = (term: string, value: string) =>
-    meta.append(element('dt', '', term), element('dd', '', value))
-  define('Location', locationText(row))
-  if (row.answer) define('Model confidence', row.answer.confidence)
-
-  const context = row.snippet
-    ? element('pre')
-    : element(
-        'p',
-        '',
-        row.status === 'pending' || row.status === 'running'
-          ? 'The source context has not been loaded yet.'
-          : 'The source context is unavailable.',
-      )
-  if (row.snippet) {
-    for (const line of row.snippet.split('\n')) {
-      context.append(
-        element('span', line.startsWith('>>') ? 'target' : '', line),
-      )
-    }
-  }
-
-  if (saved && !row.snippet)
-    context.textContent = 'Source code was not included in this export.'
-  if (!saved && !busy && rootPath.textContent && row.status === 'pending') {
-    const index = selected
-    void api
-      .context(index)
-      .then((snippet) => {
-        if (!snippet) return
-        const pre = element('pre')
-        for (const line of snippet.split('\n'))
-          pre.append(
-            element('span', line.startsWith('>>') ? 'target' : '', line),
-          )
-        context.replaceWith(pre)
-      })
-      .catch(() => {
-        context.textContent = 'Source context is unavailable in this folder.'
-      })
-  }
-  const nodes: Node[] = [title, element('p', '', row.message), meta]
-  nodes.push(element('h3', '', 'Code context'), context)
-  nodes.push(
-    element(
-      'h3',
-      '',
-      row.status === 'error' && !row.answer
-        ? 'Processing failure'
-        : 'Model assessment',
-    ),
-  )
-  if (row.answer) {
-    nodes.push(element('p', '', verdictExplanations[row.answer.verdict]))
-    nodes.push(
-      element(
-        'p',
-        '',
-        row.answer.verdict === 'unsure'
-          ? `What is missing: ${row.answer.reason}`
-          : `Why: ${row.answer.reason}`,
-      ),
-    )
-  } else if (row.status === 'error') {
-    nodes.push(element('p', '', statusExplanations.error))
-    nodes.push(
-      element('p', 'error', row.error ?? 'No error details were reported.'),
-    )
-  } else {
-    nodes.push(element('p', '', statusExplanations[row.status]))
-  }
-
-  if (row.positions.length > 1) {
-    nodes.push(element('h3', '', 'Analyzer positions'))
-    const list = element('ul')
-    for (const position of row.positions) {
-      const primary = position.file === row.file && position.line === row.line
-      list.append(
-        element(
-          'li',
-          '',
-          `${position.file}:${position.line}${primary ? ' (primary)' : ''}`,
-        ),
-      )
-    }
-    nodes.push(list)
-  }
-
-  detail.replaceChildren(...nodes)
-  detail.scrollTop = scroll
 }
 
 function schedulePaint() {
@@ -484,77 +334,6 @@ table.onkeydown = (event) => {
             ? visible.length - 1
             : Math.max(at - 1, 0)
   select(visible[next], true)
-}
-
-const estimateDialog = document.querySelector<HTMLDialogElement>('#estimate')!
-estimateDialog.onclose = () =>
-  api.answerEstimate(estimateDialog.returnValue === 'continue')
-
-function showEstimate({
-  billed,
-  total,
-  tokens,
-  cost,
-  partialCost,
-  partialTokens,
-  provider,
-  limits,
-}: import('./preload.ts').RunEstimate) {
-  const compact = new Intl.NumberFormat('en', {
-    notation: 'compact',
-    maximumFractionDigits: 2,
-  })
-  byId('estimate-title').textContent =
-    `Triage all ${total.toLocaleString('en')} warnings?`
-  byId('estimate-sample').textContent =
-    `Full-run estimate based on ${billed} sampled warning${billed === 1 ? '' : 's'}.`
-  byId('estimate-input').textContent = tokens
-    ? compact.format(tokens.input + tokens.cacheRead + tokens.cacheWrite)
-    : 'Unavailable'
-  byId('estimate-output').textContent = tokens
-    ? compact.format(tokens.output)
-    : 'Unavailable'
-  byId('estimate-cost').textContent =
-    cost === undefined
-      ? 'Unavailable'
-      : cost === 0
-        ? '$0'
-        : cost < 0.0001
-          ? '< $0.0001'
-          : `$${cost.toFixed(4)}`
-  byId('estimate-notes').textContent = [
-    partialTokens && 'Token counts are partial.',
-    partialCost && 'Cost data is partial.',
-    cost === 0 && 'The CLI reported $0. Check your plan for actual charges.',
-  ]
-    .filter(Boolean)
-    .join(' ')
-  byId('estimate-quota').hidden = !provider
-  byId('quota-title').textContent = `${provider} quota`
-  const go = provider === 'OpenCode Go'
-  byId('quota-needed').hidden = !go
-  const body = document.querySelector<HTMLTableSectionElement>('#quota-rows')!
-  body.closest('table')!.hidden = !limits.length
-  body.replaceChildren()
-  for (const { label, left, estimate } of limits) {
-    const row = body.insertRow()
-    row.insertCell().textContent = label
-    row.insertCell().textContent = `${left}%`
-    if (go) row.insertCell().textContent = estimate ?? 'Unavailable'
-  }
-  byId('quota-note').textContent = !limits.length
-    ? 'Quota data unavailable.'
-    : go
-      ? [
-          'Remaining use assumes up-to-date, whole-percent counters.',
-          limits.some((limit) => limit.estimate?.startsWith('<')) &&
-            'A < value is an upper bound because the sample used less than 1%.',
-        ]
-          .filter(Boolean)
-          .join(' ')
-      : ''
-  estimateDialog.returnValue = 'cancel'
-  estimateDialog.showModal()
 }
 
 api.onUpdate((update) => {

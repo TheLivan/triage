@@ -27,6 +27,8 @@ import {
   loadDiagnostics,
   parseAnswer,
   parseBatchAnswer,
+} from '../src/prompts.ts'
+import {
   runTriage,
   type AnswerRequest,
   type RunEstimate,

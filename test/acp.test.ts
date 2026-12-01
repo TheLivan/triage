@@ -3,14 +3,11 @@ import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
 import { once } from 'node:events'
 import { setImmediate as yieldToIO } from 'node:timers/promises'
 import { test, type TestContext } from 'node:test'
-import { AcpClient, connectAgent } from '../src/acp.ts'
-import {
-  goQuotaRows,
-  parseGoQuota,
-  triage,
-  usageText,
-  withTriageInstructions,
-} from '../src/triage.ts'
+import { AcpClient } from '../src/acp.ts'
+import { connectAgent } from '../src/agents.ts'
+import { withTriageInstructions } from '../src/prompts.ts'
+import { triage } from '../src/triage.ts'
+import { goQuotaRows, parseGoQuota, usageText } from '../src/usage.ts'
 
 const fixture = String.raw`
 const assert = require('node:assert/strict')
