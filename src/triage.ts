@@ -89,6 +89,7 @@ export type TriageRun = {
   rows: Row[]
   root: string
   diagnostics: ReadonlyMap<string, string>
+  russian?: boolean
   concurrency: number
   signal: AbortSignal
   abort: () => void
@@ -105,6 +106,7 @@ export async function runTriage({
   rows,
   root,
   diagnostics,
+  russian,
   concurrency,
   signal,
   abort,
@@ -138,7 +140,7 @@ export async function runTriage({
         row.snippet = await sourceSnippet(root, row)
         batch.push({
           id,
-          prompt: buildPrompt(row, row.snippet, diagnostics),
+          prompt: buildPrompt(row, row.snippet, diagnostics, russian),
         })
       } catch (error) {
         fail(id, error)

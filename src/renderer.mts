@@ -32,6 +32,10 @@ const preferredAgent =
 if (Array.from(agent.options).some(({ value }) => value === preferredAgent))
   agent.value = preferredAgent!
 const concurrency = document.querySelector<HTMLInputElement>('#concurrency')!
+const russian = document.querySelector<HTMLInputElement>('#russian')!
+russian.checked = localStorage.getItem('russian') === 'true'
+russian.onchange = () =>
+  localStorage.setItem('russian', String(russian.checked))
 const maxLevel = document.querySelector<HTMLSelectElement>('#max-level')!
 const start = document.querySelector<HTMLButtonElement>('#start')!
 const stopButton = document.querySelector<HTMLButtonElement>('#stop')!
@@ -105,7 +109,7 @@ function controls() {
     busy || dialogOpen || !optionsReady || (!rows.length && phase === 'idle')
   for (const button of openFiles) button.disabled = busy || dialogOpen
   openRoot.disabled = busy || dialogOpen
-  concurrency.disabled = maxLevel.disabled = busy
+  concurrency.disabled = maxLevel.disabled = russian.disabled = busy
   agent.disabled = busy
   model.disabled = busy || model.options.length < 2
   effort.disabled = busy || effort.options.length < 2
@@ -380,6 +384,7 @@ api.onUpdate((update) => {
       concurrency.value = String(state.settings.concurrency)
       if (busy) {
         agent.value = state.settings.agent
+        russian.checked = state.settings.russian
         for (const [select, value] of [
           [model, state.settings.model],
           [effort, state.settings.effort],
@@ -440,6 +445,7 @@ start.onclick = async () => {
         effort: effort.value,
         concurrency: concurrency.valueAsNumber,
         maxLevel: Number(maxLevel.value),
+        russian: russian.checked,
       })
     } catch (error) {
       busy = false
