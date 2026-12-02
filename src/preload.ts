@@ -5,9 +5,33 @@ import type { RunEstimate } from './triage.ts'
 
 export type { RunEstimate }
 
+export type RunSettings = {
+  agent: string
+  model: string
+  effort: string
+  maxLevel: number
+  concurrency: number
+}
+
 export type RunUpdate =
+  | {
+      snapshot: {
+        path?: string
+        root?: string
+        saved: boolean
+        rows: Row[]
+        usage: string
+        settings?: RunSettings
+        running: boolean
+        elapsedMs: number
+        estimate?: RunEstimate
+        error?: string
+      }
+    }
+  | { started: true }
+  | { finished: true; elapsedMs: number; error?: string }
   | { estimate: RunEstimate }
-  | { rows: Row[] }
+  | { rows: Row[]; resetTimer?: boolean }
   | { index: number; row: Row }
   | { usage: string }
 
@@ -22,13 +46,7 @@ export type TriageApi = {
     agent: string,
     model: string,
   ) => Promise<{ models: Choice[]; efforts: Choice[] } | undefined>
-  start: (
-    agent: string,
-    model: string,
-    effort: string,
-    concurrency: number,
-    maxLevel: number,
-  ) => Promise<void>
+  start: (settings: RunSettings) => Promise<void>
   answerEstimate: (accepted: boolean) => void
   stop: () => void
   onUpdate: (listener: (update: RunUpdate) => void) => void
@@ -43,12 +61,12 @@ contextBridge.exposeInMainWorld('triage', {
   },
   openRoot: () => ipcRenderer.invoke('open-root'),
   options: (agent, model) => ipcRenderer.invoke('options', agent, model),
-  start: (agent, model, effort, concurrency, maxLevel) =>
-    ipcRenderer.invoke('start', agent, model, effort, concurrency, maxLevel),
+  start: (settings) => ipcRenderer.invoke('start', settings),
   answerEstimate: (accepted) => ipcRenderer.send('estimate-answer', accepted),
   stop: () => ipcRenderer.send('stop'),
   onUpdate: (listener) => {
     ipcRenderer.on('update', (_event, update: RunUpdate) => listener(update))
+    ipcRenderer.send('ready')
   },
   save: (format) => ipcRenderer.invoke('save', format),
 } satisfies TriageApi)
