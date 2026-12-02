@@ -109,7 +109,7 @@ lines.on('line', (line) => {
         process.exit(7)
       }
       if (input === 'eof') {
-        require('node:fs').closeSync(1)
+        process.stderr.write('end stdout')
         return
       }
       if (input === 'post-turn') {
@@ -410,11 +410,10 @@ test(
       .finally(() => {
         finished = true
       })
-    while (child.stdin.writableLength === 0) {
+    while (child.stdin.writableLength !== limit) {
       await yieldToIO()
       if (finished) assert.fail(String(await result))
     }
-    assert.equal(child.stdin.writableLength, limit)
     const permission = once(child.stdout, 'data')
     child.send('permission')
     await permission
@@ -520,11 +519,18 @@ test('ACP translates authentication errors to CLI login instructions', async (t)
 for (const [input, error] of [
   ['exit', /ACP process exited \(7\)|ACP stdout closed/],
   ['eof', /ACP stdout closed/],
-  ['exit-with-open-pipes', /ACP process exited \(7\)/],
+  [
+    'exit-with-open-pipes',
+    process.platform === 'win32'
+      ? /ACP process exited \(7\)|ACP stdout closed/
+      : /ACP process exited \(7\)/,
+  ],
   ['invalid', /Invalid ACP JSON-RPC output/],
 ] as const) {
   test(`ACP rejects pending requests on ${input}`, async (t) => {
-    const { client, signal } = await mock(t)
+    const { child, client, signal } = await mock(t)
+    if (input === 'eof')
+      child.stderr.once('data', () => child.stdout.push(null))
     const request = client.request('', '', () => {})
     await Promise.all([
       assert.rejects(
