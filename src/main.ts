@@ -210,7 +210,7 @@ ipcMain.handle(
   'start',
   async (
     _event,
-    { agent, model, effort, concurrency, maxLevel }: RunSettings,
+    { agent, model, effort, concurrency, maxLevel, russian }: RunSettings,
   ) => {
     if (run) throw new Error('Triage is already running.')
     if (!report || !root) throw new Error('Choose a report and project root.')
@@ -222,6 +222,8 @@ ipcMain.handle(
       concurrency > 16
     )
       throw new Error('Concurrency must be from 1 to 16.')
+    if (typeof russian !== 'boolean')
+      throw new Error('Invalid answer language.')
     if (![1, 2, 3].includes(maxLevel))
       throw new Error('Choose a maximum warning level from 1 to 3.')
 
@@ -232,7 +234,7 @@ ipcMain.handle(
     startedAt = performance.now()
     run = controller
     runError = undefined
-    settings = { agent, model, effort, maxLevel, concurrency }
+    settings = { agent, model, effort, maxLevel, concurrency, russian }
 
     const send = (update: RunUpdate) => {
       try {
@@ -289,6 +291,7 @@ ipcMain.handle(
         root: projectRoot,
         diagnostics,
         concurrency,
+        russian,
         signal,
         abort: () => controller.abort(),
         onRow: (index, row) => send({ index, row }),

@@ -11,6 +11,7 @@ export type RunSettings = {
   effort: string
   maxLevel: number
   concurrency: number
+  russian: boolean
 }
 
 export type RunUpdate =

@@ -26,10 +26,16 @@ export function buildPrompt(
   warning: Warning,
   snippet: string,
   diagnostics: ReadonlyMap<string, string>,
+  russian = false,
 ): string {
   const diagnostic =
     diagnostics.get(warning.code.trim().toUpperCase()) ?? uncataloguedDiagnostic
   return [
+    ...(russian
+      ? [
+          'Write the "reason" in Russian. Keep JSON keys, verdicts and confidence values in English.',
+        ]
+      : []),
     `Warning: ${warning.code} (level ${warning.level})`,
     `Message: ${warning.message.slice(0, 1000)}`,
     diagnostic,

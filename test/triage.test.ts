@@ -720,7 +720,7 @@ test('falls back to single requests when a batch times out and retries one', asy
   )
 })
 
-test('parallel batches submit each warning once', async (t) => {
+test('parallel batches submit each warning once with the selected reason language', async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'triage-run-'))
   t.after(() => rm(root, { recursive: true, force: true }))
   const rows = runRows(
@@ -732,6 +732,7 @@ test('parallel batches submit each warning once', async (t) => {
     rows,
     root,
     diagnostics,
+    russian: true,
     concurrency: 4,
     signal: new AbortController().signal,
     abort: () => assert.fail('Unexpected cancellation'),
@@ -740,6 +741,7 @@ test('parallel batches submit each warning once', async (t) => {
     confirm: async () => true,
     estimate: async () => ({ limits: [] }),
     request: async (prompt) => {
+      assert.match(prompt, /"reason" in Russian/)
       const messages = [...prompt.matchAll(/^Message: (W\d+)$/gm)].map(
         (match) => match[1],
       )
