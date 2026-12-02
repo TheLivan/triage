@@ -719,3 +719,42 @@ test('falls back to single requests when a batch times out and retries one', asy
     ['done', 'done'],
   )
 })
+
+test('parallel batches submit each warning once', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'triage-run-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const rows = runRows(
+    Array.from({ length: 25 }, (_, i) => ({ message: `W${i}` })),
+  )
+  await writeFile(join(root, 'main.cpp'), 'line\n'.repeat(rows.length))
+  const submitted: string[] = []
+  await runTriage({
+    rows,
+    root,
+    diagnostics,
+    concurrency: 4,
+    signal: new AbortController().signal,
+    abort: () => assert.fail('Unexpected cancellation'),
+    onRow: () => {},
+    onUsage: () => {},
+    confirm: async () => true,
+    estimate: async () => ({ limits: [] }),
+    request: async (prompt) => {
+      const messages = [...prompt.matchAll(/^Message: (W\d+)$/gm)].map(
+        (match) => match[1],
+      )
+      assert.equal(messages.length, 5)
+      submitted.push(...messages)
+      return JSON.stringify(
+        messages.map((reason, i) => ({
+          id: i + 1,
+          verdict: 'note',
+          confidence: 'high',
+          reason,
+        })),
+      )
+    },
+  })
+  assert.deepEqual(submitted.sort(), rows.map((row) => row.message).sort())
+  assert.ok(rows.every((row) => row.answer?.reason === row.message))
+})

@@ -128,10 +128,11 @@ export async function runTriage({
   let next = 0
   const runBatch = async () => {
     const start = next
-    next = Math.min(next + batchSize, rows.length)
+    const end = Math.min(start + batchSize, rows.length)
+    next = end
     const batch: BatchItem[] = []
-    for (let id = start; id < next; id++) updateRow(id, { status: 'running' })
-    for (let id = start; id < next && !signal.aborted; id++) {
+    for (let id = start; id < end; id++) updateRow(id, { status: 'running' })
+    for (let id = start; id < end && !signal.aborted; id++) {
       const row = rows[id]
       try {
         row.snippet = await sourceSnippet(root, row)
