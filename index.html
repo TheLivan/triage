@@ -36,7 +36,11 @@
     .advanced { color: var(--muted); }
     .advanced summary { display: flex; align-items: center; gap: 6px; min-height: 30px; padding: 4px 12px; border: 1px solid var(--control); border-radius: 6px; cursor: pointer; list-style: none; }
     .advanced summary::-webkit-details-marker { display: none; }
-    .advanced summary::after { content: "▾"; font-size: 10px; }
+    .advanced summary::after, .select-label::after { content: "▾"; font-size: 10px; }
+    .select-label { position: relative; }
+    .select-label select { appearance: none; padding-right: 25px; }
+    .select-label::after { position: absolute; right: 12px; top: 50%; transform: translateY(-50%); pointer-events: none; }
+    .select-label:has(select:disabled)::after { opacity: .55; }
     .advanced[open] summary { color: var(--fg); background: var(--hover); }
     .advanced[open] summary::after { content: "▴"; }
     .advanced:has(input:invalid) summary { color: var(--danger); border-color: var(--danger); }
@@ -137,14 +141,14 @@
         <div class="panel popover" style="left:0;right:auto"><button data-open="report">Open report…</button><button data-open="saved">Open saved results…</button></div>
       </details>
       <button id="open-root" aria-label="Choose source folder"><span class="path" id="root-path"></span></button>
-      <label id="agent-label">Agent <select id="agent">
+      <label class="select-label" id="agent-label">Agent <select id="agent">
         <option value="codex">Codex</option>
         <option value="cursor">Cursor</option>
         <option value="opencode">OpenCode</option>
         <option value="kimi">Kimi CLI</option>
       </select></label>
-      <label id="model-label">Model <select id="model" disabled><option value="">Default</option></select></label>
-      <label id="effort-label">Effort <select id="effort" disabled><option value="">Default</option></select></label>
+      <label class="select-label" id="model-label">Model <select id="model" disabled><option value="">Default</option></select></label>
+      <label class="select-label" id="effort-label">Effort <select id="effort" disabled><option value="">Default</option></select></label>
       <details id="advanced" class="advanced">
         <summary>Advanced</summary>
         <div class="panel popover">
