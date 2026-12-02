@@ -298,6 +298,7 @@ export class AcpClient {
           return
         }
         try {
+          // Update session state here because the next frame in this stdout chunk is processed before await resumes.
           onResult?.(result)
           resolve(result)
         } catch (error) {
