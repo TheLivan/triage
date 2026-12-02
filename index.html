@@ -56,7 +56,7 @@
     #open-root:has(#root-path:empty)::after { content: "Choose source folder…"; }
     .path { display: inline-block; vertical-align: bottom; color: inherit; }
     progress { width: min(220px, 36vw); accent-color: var(--accent); }
-    #count, #filter button { font-variant-numeric: tabular-nums; }
+    #count, #elapsed, #filter button { font-variant-numeric: tabular-nums; }
     #usage { color: var(--muted); }
     #error { margin: 0; color: var(--danger); white-space: pre-wrap; overflow-wrap: anywhere; }
     #error:empty { display: none; }
@@ -159,6 +159,7 @@
       </details>
       <div class="bar spacer">
         <progress hidden id="progress" aria-label="Triage progress" max="1" value="0"></progress><output hidden id="count"></output>
+        <span hidden id="elapsed" role="timer" aria-label="Elapsed triage time"></span>
         <button id="start" disabled>Start triage</button><button id="stop" hidden>Stop</button>
       </div>
     </div>

@@ -3,7 +3,7 @@ import { readFile, writeFile } from 'node:fs/promises'
 import { extname, join } from 'node:path'
 import { connectAgent, opencodeGoQuota } from './agents.ts'
 import type { AcpClient } from './acp.ts'
-import type { RunEstimate, RunUpdate } from './preload.ts'
+import type { RunEstimate, RunSettings, RunUpdate } from './preload.ts'
 import {
   exportCsv,
   exportResults,
@@ -23,6 +23,12 @@ const appRoot = app.getAppPath()
 const diagnostics = loadDiagnostics(appRoot)
 let window: BrowserWindow
 let report: string | undefined
+let savedReport: string | undefined
+let settings: RunSettings | undefined
+let startedAt = 0
+let elapsedMs = 0
+let runError: string | undefined
+let pendingEstimate: RunEstimate | undefined
 let root: string | undefined
 let rows: Row[] = []
 let usage = noUsage
@@ -34,10 +40,12 @@ let active: AcpClient | undefined
 let warnings: ReturnType<typeof parseReport> = []
 
 function previewReport() {
+  settings = undefined
+  runError = undefined
   rows = warnings.map((warning) => ({ ...warning, status: 'pending' }))
   usage = noUsage
   usageDetails = undefined
-  window.webContents.send('update', { rows })
+  window.webContents.send('update', { rows, resetTimer: true })
   window.webContents.send('update', { usage: '' })
 }
 
@@ -54,6 +62,7 @@ function scaledUsage(scale = 1) {
 }
 
 function formatUsage() {
+  if (!usageDetails && !Object.values(usage).some(Boolean)) return ''
   const { tokens, cost, partialTokens, partialCost } = scaledUsage()
   return usageText(tokens, cost, partialTokens, partialCost)
 }
@@ -70,11 +79,12 @@ async function codexQuota(signal: AbortSignal) {
 
 async function confirmEstimate(estimate: RunEstimate, signal: AbortSignal) {
   if (signal.aborted) return false
+  pendingEstimate = estimate
   const contents = window.webContents
   return new Promise<boolean>((resolve) => {
     const finish = (accepted: boolean) => {
       contents.ipc.removeListener('estimate-answer', answer)
-      contents.removeListener('did-start-loading', cancel)
+      pendingEstimate = undefined
       contents.removeListener('render-process-gone', cancel)
       contents.removeListener('destroyed', cancel)
       signal.removeEventListener('abort', cancel)
@@ -84,7 +94,6 @@ async function confirmEstimate(estimate: RunEstimate, signal: AbortSignal) {
     const answer = (event: Electron.IpcMainEvent, accepted: unknown) =>
       finish(event.senderFrame === contents.mainFrame && accepted === true)
     contents.ipc.once('estimate-answer', answer)
-    contents.once('did-start-loading', cancel)
     contents.once('render-process-gone', cancel)
     contents.once('destroyed', cancel)
     signal.addEventListener('abort', cancel)
@@ -95,6 +104,24 @@ async function confirmEstimate(estimate: RunEstimate, signal: AbortSignal) {
     }
   })
 }
+
+ipcMain.on('ready', (event) => {
+  if (event.senderFrame !== window.webContents.mainFrame) return
+  event.reply('update', {
+    snapshot: {
+      path: savedReport ?? report,
+      root,
+      saved: !!savedReport,
+      rows,
+      usage: formatUsage(),
+      settings,
+      running: !!run,
+      elapsedMs: run ? performance.now() - startedAt : elapsedMs,
+      estimate: pendingEstimate,
+      error: runError,
+    },
+  } satisfies RunUpdate)
+})
 
 ipcMain.handle('open-report', async (_event, saved: boolean) => {
   if (run) throw new Error('Stop triage before opening a file.')
@@ -117,15 +144,18 @@ ipcMain.handle('open-report', async (_event, saved: boolean) => {
     warnings = []
     root = undefined
     report = undefined
-    window.webContents.send('update', { rows })
+    settings = undefined
+    runError = undefined
+    savedReport = path
+    window.webContents.send('update', { rows, resetTimer: true })
     window.webContents.send('update', {
-      usage:
-        usageDetails || Object.values(usage).some(Boolean) ? formatUsage() : '',
+      usage: formatUsage(),
     })
   } else {
     const parsed = parseReport(text)
     root = await detectSourceRoot(path, parsed)
     warnings = parsed
+    savedReport = undefined
     report = path
     previewReport()
   }
@@ -180,11 +210,7 @@ ipcMain.handle(
   'start',
   async (
     _event,
-    agent: string,
-    model: string,
-    effort: string,
-    concurrency: number,
-    maxLevel: number,
+    { agent, model, effort, concurrency, maxLevel }: RunSettings,
   ) => {
     if (run) throw new Error('Triage is already running.')
     if (!report || !root) throw new Error('Choose a report and project root.')
@@ -203,7 +229,10 @@ ipcMain.handle(
     const projectRoot = root
     const controller = new AbortController()
     const { signal } = controller
+    startedAt = performance.now()
     run = controller
+    runError = undefined
+    settings = { agent, model, effort, maxLevel, concurrency }
 
     const send = (update: RunUpdate) => {
       try {
@@ -233,6 +262,7 @@ ipcMain.handle(
     }
 
     try {
+      send({ started: true })
       active = await connectAgent(agent, signal)
       signal.throwIfAborted()
       const request = active.request(model, effort, onPromptUsage)
@@ -286,11 +316,14 @@ ipcMain.handle(
           confirmEstimate(estimate, signal).catch(() => false),
       })
     } catch (error) {
-      if (!signal.aborted) throw error
+      if (!signal.aborted)
+        runError = error instanceof Error ? error.message : String(error)
     } finally {
       active?.close()
       active = undefined
       run = undefined
+      elapsedMs = performance.now() - startedAt
+      send({ finished: true, elapsedMs, error: runError })
     }
   },
 )

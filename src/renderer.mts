@@ -37,6 +37,30 @@ const start = document.querySelector<HTMLButtonElement>('#start')!
 const stopButton = document.querySelector<HTMLButtonElement>('#stop')!
 const progress = document.querySelector<HTMLProgressElement>('#progress')!
 const count = byId('count')
+const timer = byId('elapsed')
+let timerInterval: number | undefined
+
+function showElapsed(elapsedMs?: number, running = false) {
+  window.clearInterval(timerInterval)
+  timer.hidden = elapsedMs === undefined
+  if (elapsedMs === undefined) return
+  const origin = performance.now() - elapsedMs
+  const tick = () => {
+    const seconds = Math.floor(
+      (running ? performance.now() - origin : elapsedMs) / 1000,
+    )
+    const clock = [
+      Math.floor(seconds / 3600),
+      Math.floor(seconds / 60) % 60,
+      seconds % 60,
+    ]
+      .map((value) => String(value).padStart(2, '0'))
+      .join(':')
+    timer.textContent = `Elapsed ${clock}`
+  }
+  tick()
+  if (running) timerInterval = window.setInterval(tick, 1000)
+}
 const usageOutput = document.querySelector('#usage')!
 const error = document.querySelector('#error')!
 const chips = Array.from(
@@ -337,12 +361,58 @@ table.onkeydown = (event) => {
 }
 
 api.onUpdate((update) => {
+  if ('snapshot' in update) {
+    const state = update.snapshot
+    rows = state.rows
+    saved = state.saved
+    busy = state.running
+    showElapsed(state.settings ? state.elapsedMs : undefined, busy)
+    phase = busy
+      ? 'running'
+      : state.settings && !state.error
+        ? 'finished'
+        : 'idle'
+    showPath(reportPath, state.path)
+    showPath(rootPath, state.root)
+    usageOutput.textContent = state.usage
+    if (state.settings) {
+      maxLevel.value = String(state.settings.maxLevel)
+      concurrency.value = String(state.settings.concurrency)
+      if (busy) {
+        agent.value = state.settings.agent
+        for (const [select, value] of [
+          [model, state.settings.model],
+          [effort, state.settings.effort],
+        ] as const)
+          select.replaceChildren(new Option(value || 'Default', value))
+      }
+    }
+    if (state.path && !saved && !busy) void loadOptions()
+    error.textContent = state.error ?? ''
+    if (state.estimate) showEstimate(state.estimate)
+    controls()
+    schedulePaint()
+    return
+  }
+  if ('started' in update) return showElapsed(0, true)
+  if ('finished' in update) {
+    showElapsed(update.elapsedMs)
+    busy = false
+    phase = update.error ? 'idle' : 'finished'
+    if (estimateDialog.open) estimateDialog.close('cancel')
+    if (!optionsReady) void loadOptions()
+    error.textContent = update.error ?? ''
+    controls()
+    schedulePaint()
+    return
+  }
   if ('estimate' in update) return showEstimate(update.estimate)
   if ('usage' in update) {
     usageOutput.textContent = update.usage
     return
   }
   if ('rows' in update) {
+    if (update.resetTimer) showElapsed()
     rows = update.rows
     selected = -1
   } else {
@@ -362,23 +432,23 @@ start.onclick = async () => {
   phase = 'running'
   selected = -1
   controls()
-  try {
-    await action(() =>
-      api.start(
-        agent.value,
-        model.value,
-        effort.value,
-        concurrency.valueAsNumber,
-        Number(maxLevel.value),
-      ),
-    )
-    phase = error.textContent ? 'idle' : 'finished'
-  } finally {
-    if (estimateDialog.open) estimateDialog.close('cancel')
-    busy = false
-    controls()
-    schedulePaint()
-  }
+  await action(async () => {
+    try {
+      await api.start({
+        agent: agent.value,
+        model: model.value,
+        effort: effort.value,
+        concurrency: concurrency.valueAsNumber,
+        maxLevel: Number(maxLevel.value),
+      })
+    } catch (error) {
+      busy = false
+      phase = 'idle'
+      controls()
+      schedulePaint()
+      throw error
+    }
+  })
 }
 stopButton.onclick = () => api.stop()
 
