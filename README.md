@@ -1,6 +1,6 @@
 # Triage Report
 
-Triage PVS-Studio JSON reports on your desktop. Open saved JSON or CSV results to review verdicts offline. Exports omit source code.
+Unofficial desktop triage for PVS-Studio JSON/CSV results. Open saved reports to review verdicts offline. Exports omit source code.
 
 Requires Node.js 24+. Run `npm install` and `npm start`.
 Install and authenticate your chosen agent separately. The app supports the Zed Codex ACP adapter (`codex-acp`), Cursor (`agent acp`), OpenCode (`opencode acp`), and Kimi CLI (`kimi acp`).
