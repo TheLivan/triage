@@ -1,10 +1,33 @@
-# Triage Report
+# Triage Report ⚡
 
-Unofficial desktop triage for PVS-Studio JSON/CSV results. Open saved reports to review verdicts offline. Exports omit source code.
+**PVS-Studio flagged the line. Would you fix it?**
 
-Requires Node.js 24+. Run `npm install` and `npm start`.
-Install and authenticate your chosen agent separately. The app supports the Zed Codex ACP adapter (`codex-acp`), Cursor (`agent acp`), OpenCode (`opencode acp`), and Kimi CLI (`kimi acp`).
-For a limited GUI PATH, launch with the absolute executable path in `TRIAGE_CODEX_BIN`, `TRIAGE_CURSOR_BIN`, `TRIAGE_OPENCODE_BIN`, or `TRIAGE_KIMI_BIN`.
-The ACP client denies tool permissions. Restrict direct agent access to local files and processes with OS-level isolation.
+Open a PVS-Studio JSON report, select the source directory, and let your coding agent take the first pass. Click a warning to see the verdict, the agent’s reasoning, and the code it reviewed.
 
-Licensed under the PolyForm Noncommercial License 1.0.0. Commercial use is not permitted.
+![Warning list with the selected verdict and source excerpt](screenshot.png)
+
+Filter for likely bugs or look at the warnings the agent marked **unsure**. Export the results as JSON or CSV and reopen them offline. Exports omit source code.
+
+## Quick start
+
+With Node.js 24+ installed, run:
+
+```sh
+npm install
+npm start
+```
+
+For triage, install and authenticate one of these agents:
+
+| Agent | Command |
+| --- | --- |
+| Codex (Zed ACP adapter) | `codex-acp` |
+| Cursor | `agent acp` |
+| OpenCode | `opencode acp` |
+| Kimi | `kimi acp` |
+
+If the app can’t find your CLI, set `TRIAGE_CODEX_BIN`, `TRIAGE_CURSOR_BIN`, `TRIAGE_OPENCODE_BIN`, or `TRIAGE_KIMI_BIN` to the executable’s absolute path.
+
+The app denies ACP tool permission requests. To restrict the agent’s direct access to files and processes, use OS-level isolation.
+
+Unofficial desktop app for reviewing PVS-Studio warnings · [PolyForm Noncommercial 1.0.0](LICENSE)
