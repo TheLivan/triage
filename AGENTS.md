@@ -15,4 +15,4 @@
 - Edit `src/prompts.ts` for diagnostic loading, prompts, and agent reply parsing. Edit `src/triage.ts` for batching, retries, and run scheduling.
 - Add CLI commands and launch settings in `src/agents.ts`. ACP messages and session handling live in `src/acp.ts`. Token accounting and OpenCode quota calculations live in `src/usage.ts`.
 - Electron window setup and IPC handlers live in `src/main.ts`. The renderer-facing API lives in `src/preload.ts`.
-- The results table and screen controls live in `src/renderer.mts`. The selected warning and run estimate are rendered by `src/warning-detail.mts` and `src/estimate-dialog.mts`. Markup and styles live in `index.html`.
+- The results table and screen controls live in `src/renderer.mts`. The selected warning and run estimate are rendered by `src/warning-detail.mts` and `src/estimate-dialog.mts`. Java syntax highlighting for the code context lives in `src/highlight.mts`. Markup and styles live in `index.html`.

@@ -1,3 +1,4 @@
+import { highlightJava, type JavaState } from './highlight.mts'
 import type { Row as TriageRow } from './reports.ts'
 const detail = document.querySelector<HTMLElement>('#detail')
 
@@ -38,6 +39,43 @@ export function element<K extends keyof HTMLElementTagNameMap>(
   if (className) node.className = className
   if (text) node.textContent = text
   return node
+}
+
+const gutter = /^(?:>>| {2}) \d+ \| /
+
+function codeBlock(snippet: string, file: string) {
+  const pre = element('pre')
+  let state: JavaState = 'code'
+  let java = /\.java$/i.test(file)
+  for (const line of snippet.split('\n')) {
+    const span = element('span', line.startsWith('>>') ? 'target' : '')
+    const head = gutter.exec(line)
+    if (head) {
+      span.append(element('span', 'gutter', head[0]))
+      const code = line.slice(head[0].length)
+      if (java) {
+        const highlighted = highlightJava(code, state)
+        state = highlighted.state
+        for (const token of highlighted.tokens)
+          span.append(
+            element('span', token.kind && `tok-${token.kind}`, token.text),
+          )
+      } else span.append(code)
+    } else {
+      state = 'code'
+      if (line.startsWith('Related position: '))
+        java = /\.java:\d+$/i.test(line)
+      else if (
+        /^(?:Candidate declaration|Candidate caller \(.*\)|Base declaration): /.test(
+          line,
+        )
+      )
+        java = /\.java$/i.test(line)
+      span.append(element('span', 'src-meta', line))
+    }
+    pre.append(span)
+  }
+  return pre
 }
 
 export function assessment(row: TriageRow) {
@@ -81,7 +119,7 @@ export function renderDetail(
   if (row.answer) define('Model confidence', row.answer.confidence)
 
   const context = row.snippet
-    ? element('pre')
+    ? codeBlock(row.snippet, row.file)
     : element(
         'p',
         '',
@@ -89,13 +127,6 @@ export function renderDetail(
           ? 'The source context has not been loaded yet.'
           : 'The source context is unavailable.',
       )
-  if (row.snippet) {
-    for (const line of row.snippet.split('\n')) {
-      context.append(
-        element('span', line.startsWith('>>') ? 'target' : '', line),
-      )
-    }
-  }
 
   if (saved && !row.snippet)
     context.textContent = 'Source code was not included in this export.'
@@ -105,12 +136,7 @@ export function renderDetail(
       .context(index)
       .then((snippet) => {
         if (!snippet) return
-        const pre = element('pre')
-        for (const line of snippet.split('\n'))
-          pre.append(
-            element('span', line.startsWith('>>') ? 'target' : '', line),
-          )
-        context.replaceWith(pre)
+        context.replaceWith(codeBlock(snippet, row.file))
       })
       .catch(() => {
         context.textContent = 'Source context is unavailable in this folder.'
