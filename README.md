@@ -1,8 +1,8 @@
 # Triage Report ⚡
 
-**PVS-Studio flagged the line. Would you fix it?**
+**Your static analyzer flagged a line. Would you fix it?**
 
-Open a PVS-Studio JSON report, select the source directory, and let your coding agent take the first pass. Click a warning to see the verdict, the agent’s reasoning, and the code it reviewed.
+Open a JSON report, select the source directory, and let your coding agent take the first pass. Click a warning to see the verdict, the agent’s reasoning, and the code it reviewed.
 
 ![Warning list with the selected verdict and source excerpt](screenshot.png)
 
@@ -30,4 +30,4 @@ If the app can’t find your CLI, set `TRIAGE_CODEX_BIN`, `TRIAGE_CURSOR_BIN`, `
 
 The app denies ACP tool permission requests. To restrict the agent’s direct access to files and processes, use OS-level isolation.
 
-Unofficial desktop app for reviewing PVS-Studio warnings · [PolyForm Noncommercial 1.0.0](LICENSE)
+[PolyForm Noncommercial 1.0.0](LICENSE)
