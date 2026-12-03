@@ -41,6 +41,9 @@ export function element<K extends keyof HTMLElementTagNameMap>(
   return node
 }
 
+export const verdictLabel = (verdict: string) =>
+  verdict === 'false_positive' ? 'FP' : verdict
+
 const gutter = /^(?:>>| {2}) \d+ \| /
 
 function codeBlock(snippet: string, file: string) {
@@ -81,7 +84,7 @@ function codeBlock(snippet: string, file: string) {
 export function assessment(row: TriageRow) {
   const verdict = row.answer?.verdict
   return verdict
-    ? { className: verdict, text: verdict.replaceAll('_', ' ') }
+    ? { className: verdict, text: verdictLabel(verdict) }
     : { className: row.status, text: statusLabels[row.status] }
 }
 

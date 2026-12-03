@@ -2,6 +2,7 @@ import {
   renderDetail,
   locationText,
   assessment,
+  verdictLabel,
   element,
 } from './warning-detail.mts'
 import { estimateDialog, showEstimate } from './estimate-dialog.mts'
@@ -145,7 +146,7 @@ function paint() {
     const total = verdict
       ? rows.filter((row) => verdictText(row) === verdict).length
       : rows.length
-    chip.textContent = `${(verdict || 'all').replaceAll('_', ' ')} ${total}`
+    chip.textContent = `${verdictLabel(verdict || 'all')} ${total}`
     chip.setAttribute('aria-pressed', String(verdict === verdictFilter))
   }
 
