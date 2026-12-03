@@ -446,8 +446,13 @@ export class AcpClient {
     if (
       session.configs.find((option) => option.category === category)
         ?.current !== value
-    )
+    ) {
+      if (category === 'thought_level')
+        throw new Error(
+          `The agent did not confirm the selected effort "${value}". Choose "Not selected" under Effort and retry to use the agent's current setting.`,
+        )
       throw new Error(`Agent did not apply the ACP ${category} option.`)
+    }
   }
 
   async codexQuota(signal: AbortSignal) {

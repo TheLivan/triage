@@ -389,7 +389,7 @@ api.onUpdate((update) => {
           [model, state.settings.model],
           [effort, state.settings.effort],
         ] as const)
-          select.replaceChildren(new Option(value || 'Default', value))
+          select.replaceChildren(new Option(value || 'Not selected', value))
       }
     }
     if (state.path && !saved && !busy) void loadOptions()
@@ -479,8 +479,8 @@ async function loadOptions() {
     (provider === 'opencode' ? legacyModel : '')
   const request = ++optionRequest
   optionsReady = false
-  model.replaceChildren(new Option('Default', ''))
-  effort.replaceChildren(new Option('Default', ''))
+  model.replaceChildren(new Option('Not selected', ''))
+  effort.replaceChildren(new Option('Not selected', ''))
   error.textContent = ''
   controls()
   try {
@@ -488,13 +488,13 @@ async function loadOptions() {
     if (request !== optionRequest || !options) return
     const { models, efforts } = options
     model.replaceChildren(
-      new Option('Default', ''),
+      new Option('Not selected', ''),
       ...models.map(({ name, value }) => new Option(name, value)),
     )
     if (models.some(({ value }) => value === selectedModel))
       model.value = selectedModel
     effort.replaceChildren(
-      new Option('Default', ''),
+      new Option('Not selected', ''),
       ...efforts.map(({ name, value }) => new Option(name, value)),
     )
     const preference =
