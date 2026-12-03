@@ -116,63 +116,13 @@ function parseWarnings(warnings: unknown[]): Warning[] {
   return result
 }
 
-export const csvHeader =
-  'Code,Level,File:Line,Message,Verdict,Confidence,Reason,Status'
-
-function csvRows(text: string): unknown[] {
-  const newline = text.indexOf('\n')
-  if ((newline < 0 ? text : text.slice(0, newline)).trimEnd() !== csvHeader)
-    throw new Error('Expected a Triage Report CSV export.')
-  const result: unknown[] = []
-  const field = /(?:"((?:[^"]|"")*)"|([^",\r\n]*))(,|\r?\n|$)/gy
-  field.lastIndex = newline < 0 ? text.length : newline + 1
-  let cells: string[] = []
-  while (field.lastIndex < text.length) {
-    const match = field.exec(text)
-    if (!match) throw new Error('Invalid CSV field.')
-    cells.push(
-      (match[1]?.replaceAll('""', '"') ?? match[2]).replace(
-        /^'(?=\s*[=+\-@]|[\t\r\n])/,
-        '',
-      ),
-    )
-    if (match[3] === ',') continue
-    const [
-      code,
-      level,
-      location,
-      message,
-      verdict,
-      confidence,
-      reason,
-      status,
-    ] = cells
-    const position = /^(.*):(\d+)$/s.exec(location)
-    if (cells.length !== 8 || !position)
-      throw new Error('Invalid results CSV row.')
-    result.push({
-      code,
-      level: Number(level),
-      message,
-      positions: [{ file: position[1], line: Number(position[2]) }],
-      status,
-      answer: verdict ? { verdict, confidence, reason } : undefined,
-      error: status === 'error' ? reason : undefined,
-    })
-    cells = []
-  }
-  if (cells.length) throw new Error('Incomplete results CSV row.')
-  return result
-}
-
-export function parseResults(
-  text: string,
-  csv: boolean,
-): { rows: Row[]; usage: Usage; usageDetails?: UsageDetails } {
+export function parseResults(text: string): {
+  rows: Row[]
+  usage: Usage
+  usageDetails?: UsageDetails
+} {
   text = text.replace(/^\uFEFF/, '')
-  const data = object(
-    csv ? { rows: csvRows(text), usage: noUsage } : JSON.parse(text),
-  )
+  const data = object(JSON.parse(text))
   const savedVersion = data.schemaVersion
   // Keep older versions readable when a new schema version lands.
   if (savedVersion !== undefined && savedVersion !== schemaVersion)
@@ -237,29 +187,4 @@ export function exportResults(
     usageDetails,
     rows: rows.map(({ snippet, ...row }) => row),
   }
-}
-
-function csvCell(value: string | number | undefined): string {
-  let text = String(value ?? '')
-  if (typeof value === 'string' && /^(?:\s*[=+\-@]|[\t\r\n])/.test(text))
-    text = "'" + text
-  return '"' + text.replaceAll('"', '""') + '"'
-}
-
-export function exportCsv(rows: readonly Row[]): string {
-  const records = rows.map((row) =>
-    [
-      row.code,
-      row.level,
-      `${row.file}:${row.line}`,
-      row.message,
-      row.answer?.verdict,
-      row.answer?.confidence,
-      row.answer?.reason ?? row.error,
-      row.status,
-    ]
-      .map(csvCell)
-      .join(','),
-  )
-  return [csvHeader, ...records].join('\r\n') + '\r\n'
 }

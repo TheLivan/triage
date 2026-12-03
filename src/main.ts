@@ -1,11 +1,10 @@
 import { app, BrowserWindow, dialog, ipcMain, Menu, MenuItem } from 'electron'
 import { readFile, writeFile } from 'node:fs/promises'
-import { extname, join } from 'node:path'
+import { join } from 'node:path'
 import { connectAgent, opencodeGoQuota } from './agents.ts'
 import type { AcpClient } from './acp.ts'
 import type { RunEstimate, RunSettings, RunUpdate } from './preload.ts'
 import {
-  exportCsv,
   exportResults,
   parseResults,
   noUsage,
@@ -128,16 +127,17 @@ ipcMain.handle('open-report', async (_event, saved: boolean) => {
   const { filePaths } = await dialog.showOpenDialog(window, {
     properties: ['openFile'],
     filters: [
-      saved
-        ? { name: 'Saved results', extensions: ['json', 'csv'] }
-        : { name: 'PVS-Studio report', extensions: ['json'] },
+      {
+        name: saved ? 'Saved results' : 'PVS-Studio report',
+        extensions: ['json'],
+      },
     ],
   })
   const path = filePaths[0]
   if (!path) return
   const text = await readFile(path, 'utf8')
   if (saved) {
-    const imported = parseResults(text, extname(path).toLowerCase() === '.csv')
+    const imported = parseResults(text)
     rows = imported.rows
     usage = imported.usage
     usageDetails = imported.usageDetails
@@ -333,22 +333,15 @@ ipcMain.handle(
 
 ipcMain.on('stop', () => run?.abort())
 
-ipcMain.handle('save', async (_event, format: string) => {
-  if (format !== 'json' && format !== 'csv')
-    throw new Error('Choose CSV or JSON.')
+ipcMain.handle('save', async () => {
   const { filePath } = await dialog.showSaveDialog(window, {
-    defaultPath: `triage-results.${format}`,
-    filters: [{ name: format.toUpperCase(), extensions: [format] }],
+    defaultPath: 'triage-results.json',
+    filters: [{ name: 'JSON', extensions: ['json'] }],
   })
   if (!filePath) return
 
-  if (format === 'json') {
-    const exported = exportResults(rows, usage, usageDetails)
-    await writeFile(filePath, JSON.stringify(exported, null, 2) + '\n', 'utf8')
-    return
-  }
-
-  await writeFile(filePath, exportCsv(rows), 'utf8')
+  const exported = exportResults(rows, usage, usageDetails)
+  await writeFile(filePath, JSON.stringify(exported, null, 2) + '\n', 'utf8')
 })
 
 app

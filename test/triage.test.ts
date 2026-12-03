@@ -11,13 +11,11 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import {
-  exportCsv,
   exportResults,
   noUsage,
   schemaVersion,
   parseReport,
   parseResults,
-  csvHeader,
   type Row,
 } from '../src/reports.ts'
 import { detectSourceRoot, sourcePath, sourceSnippet } from '../src/sources.ts'
@@ -723,17 +721,14 @@ test('opens saved JSON results and freezes unfinished rows', () => {
     ],
     usage,
   }
-  const imported = parseResults(JSON.stringify(data), false)
+  const imported = parseResults(JSON.stringify(data))
   assert.deepEqual(imported.rows[0].answer, answer)
   assert.equal(imported.rows[1].status, 'stopped')
   assert.deepEqual(imported.usage, usage)
   assert.throws(() =>
-    parseResults(
-      JSON.stringify({ rows: [{ ...warning, status: 'done' }] }),
-      false,
-    ),
+    parseResults(JSON.stringify({ rows: [{ ...warning, status: 'done' }] })),
   )
-  assert.throws(() => parseResults('{"warnings":[]}', false))
+  assert.throws(() => parseResults('{"warnings":[]}'))
 })
 
 test('accepts the note verdict and rejects unknown schema versions', () => {
@@ -755,28 +750,22 @@ test('accepts the note verdict and rejects unknown schema versions', () => {
     rows: [{ ...warning, status: 'done', answer }],
     usage: noUsage,
   }
-  assert.deepEqual(
-    parseResults(JSON.stringify(data), false).rows[0].answer,
-    answer,
-  )
+  assert.deepEqual(parseResults(JSON.stringify(data)).rows[0].answer, answer)
   assert.throws(
     () =>
       parseResults(
         JSON.stringify({ ...data, schemaVersion: schemaVersion + 1 }),
-        false,
       ),
     new RegExp(`schema version ${schemaVersion + 1}`),
   )
   assert.throws(
-    () =>
-      parseResults(JSON.stringify({ schemaVersion: schemaVersion + 1 }), false),
+    () => parseResults(JSON.stringify({ schemaVersion: schemaVersion + 1 })),
     new RegExp(`schema version ${schemaVersion + 1}`),
   )
   assert.throws(
     () =>
       parseResults(
         JSON.stringify({ ...data, schemaVersion: String(schemaVersion) }),
-        false,
       ),
     /schema version/,
   )
@@ -791,25 +780,23 @@ test('JSON results round-trip usage coverage and cost, including zero', () => {
     cost: 0.03,
   }
   const exported = exportResults([], usage, details)
-  const restored = parseResults(JSON.stringify(exported), false)
+  const restored = parseResults(JSON.stringify(exported))
   assert.deepEqual(restored.usage, usage)
   assert.deepEqual(restored.usageDetails, details)
 
   const zero = { ...details, partialTokens: false, partialCost: false, cost: 0 }
   assert.deepEqual(
-    parseResults(JSON.stringify(exportResults([], noUsage, zero)), false)
-      .usageDetails,
+    parseResults(JSON.stringify(exportResults([], noUsage, zero))).usageDetails,
     zero,
   )
   assert.equal(
-    parseResults(JSON.stringify(exportResults([], usage)), false).usageDetails,
+    parseResults(JSON.stringify(exportResults([], usage))).usageDetails,
     undefined,
   )
   assert.throws(
     () =>
       parseResults(
         JSON.stringify({ ...exported, usageDetails: { ...details, cost: -1 } }),
-        false,
       ),
     /Invalid usage details/,
   )
@@ -844,7 +831,7 @@ test('round-trips the JSON export', () => {
   const saved = JSON.parse(text)
   assert.equal(saved.schemaVersion, schemaVersion)
   assert.equal(Object.hasOwn(saved.rows[0], 'snippet'), false)
-  const imported = parseResults(text, false)
+  const imported = parseResults(text)
   assert.deepEqual(imported.usage, usage)
   assert.equal(imported.rows.length, 2)
   assert.equal(imported.rows[0].status, 'done')
@@ -870,7 +857,7 @@ test('round-trips the optional reasoning chain through the JSON export', () => {
   }
   const rows: Row[] = [{ ...warning, status: 'done', answer }]
   const text = JSON.stringify(exportResults(rows, noUsage))
-  assert.deepEqual(parseResults(text, false).rows[0].answer, answer)
+  assert.deepEqual(parseResults(text).rows[0].answer, answer)
   const saved = JSON.stringify({
     rows: [
       {
@@ -881,32 +868,10 @@ test('round-trips the optional reasoning chain through the JSON export', () => {
     ],
     usage: noUsage,
   })
-  assert.deepEqual(parseResults(saved, false).rows[0].answer, {
+  assert.deepEqual(parseResults(saved).rows[0].answer, {
     ...answer,
     reasoning: '1. First.\n2. Second.',
   })
-})
-
-test('opens legacy CSV with quoted multiline reasons and drive-letter paths', () => {
-  const record =
-    '"V2","2","C:/src/a.cpp:42","Check, again","unsure","low","Missing ""x"".\r\nMore.","done"'
-  const { rows } = parseResults(csvHeader + '\r\n' + record + '\r\n', true)
-  rows[0].message = '=formula'
-  const exported = exportCsv(rows)
-  assert.ok(exported.includes(`"'=formula"`))
-  assert.deepEqual(parseResults(exported, true).rows, rows)
-  assert.equal(rows[0].file, 'C:/src/a.cpp')
-  assert.equal(rows[0].line, 42)
-  assert.equal(rows[0].answer?.reason, 'Missing "x".\r\nMore.')
-  assert.equal(parseResults(csvHeader + '\n', true).rows.length, 0)
-  assert.throws(() => parseResults(csvHeader + '\n"unfinished', true))
-  const note =
-    '"V3","3","C:/src/b.java:7","Check","note","high","Intended.","done"'
-  assert.equal(
-    parseResults(csvHeader + '\r\n' + note + '\r\n', true).rows[0].answer
-      ?.verdict,
-    'note',
-  )
 })
 
 const timeoutError = () =>

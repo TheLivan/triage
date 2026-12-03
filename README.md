@@ -6,7 +6,7 @@ Open a JSON report, select the source directory, and let your coding agent take 
 
 ![Warning list with the selected verdict and source excerpt](screenshot.png)
 
-Filter for likely bugs or look at the warnings the agent marked **unsure**. Export the results as JSON or CSV and reopen them offline. Exports omit source code.
+Filter for likely bugs or look at the warnings the agent marked **unsure**. Export the results as JSON and reopen them offline. Exports omit source code.
 
 ## Quick start
 

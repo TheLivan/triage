@@ -77,7 +77,7 @@ const table = document.querySelector<HTMLTableSectionElement>('tbody')!
 const headers = Array.from(
   document.querySelectorAll<HTMLTableCellElement>('.results thead th'),
 )
-const exportFormat = document.querySelector<HTMLSelectElement>('#export')!
+const exportButton = document.querySelector<HTMLButtonElement>('#export')!
 const results = document.querySelector<HTMLElement>('.results')
 let rows: TriageRow[] = []
 let busy = false
@@ -116,8 +116,8 @@ function controls() {
   agent.disabled = busy
   model.disabled = busy || model.options.length < 2
   effort.disabled = busy || effort.options.length < 2
-  exportFormat.hidden = !saved && !rows.some((row) => row.status !== 'pending')
-  exportFormat.disabled = dialogOpen
+  exportButton.hidden = !saved && !rows.some((row) => row.status !== 'pending')
+  exportButton.disabled = dialogOpen
 }
 
 function emptyText() {
@@ -305,11 +305,7 @@ for (const button of openFiles) {
 }
 openRoot.onclick = () =>
   choose(async () => showPath(rootPath, await api.openRoot()))
-exportFormat.onchange = () => {
-  const format = exportFormat.value
-  exportFormat.value = ''
-  if (format === 'csv' || format === 'json') void choose(() => api.save(format))
-}
+exportButton.onclick = () => void choose(() => api.save())
 
 agent.onchange = () => {
   localStorage.setItem('agent', agent.value)

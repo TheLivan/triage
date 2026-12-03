@@ -51,7 +51,7 @@ export type TriageApi = {
   answerEstimate: (accepted: boolean) => void
   stop: () => void
   onUpdate: (listener: (update: RunUpdate) => void) => void
-  save: (format: 'csv' | 'json') => Promise<void>
+  save: () => Promise<void>
 }
 
 contextBridge.exposeInMainWorld('triage', {
@@ -69,5 +69,5 @@ contextBridge.exposeInMainWorld('triage', {
     ipcRenderer.on('update', (_event, update: RunUpdate) => listener(update))
     ipcRenderer.send('ready')
   },
-  save: (format) => ipcRenderer.invoke('save', format),
+  save: () => ipcRenderer.invoke('save'),
 } satisfies TriageApi)
