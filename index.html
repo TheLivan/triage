@@ -63,7 +63,7 @@
     #filter { display: flex; flex-wrap: wrap; gap: 6px; margin-right: auto; }
     #filter button { min-height: 28px; padding: 2px 12px; }
     #filter button[aria-pressed="true"] { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); font-weight: 600; }
-    .workspace { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 8px; }
+    .workspace { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 8px; }
     .results { --cell-padding-y: 4px; --header-height: calc(1lh + 2 * var(--cell-padding-y) + 1px); overflow: auto; scrollbar-gutter: stable; clip-path: inset(0 round 10px); }
     .results::-webkit-scrollbar { width: 12px; height: 12px; }
     .results::-webkit-scrollbar:vertical { background: linear-gradient(var(--th) calc(var(--header-height) - 1px), var(--border) 0 var(--header-height), transparent 0); }

@@ -91,7 +91,7 @@ const collator = new Intl.Collator(undefined, { numeric: true })
 const columns: Array<(row: TriageRow) => string | number> = [
   (row) => row.code,
   (row) => `${row.level} ${row.message}`,
-  locationText,
+  tableLocation,
   verdictText,
 ]
 
@@ -186,7 +186,7 @@ function paint() {
     )
     const location = tr.insertCell()
     const path = element('span', 'location')
-    path.append(element('bdi', '', locationText(row)))
+    path.append(element('bdi', '', tableLocation(row)))
     location.append(path)
     location.title = locationText(row)
     const verdict = assessment(row)
@@ -249,8 +249,16 @@ async function action(run: () => Promise<void>) {
   }
 }
 
+function fileName(path: string) {
+  return path.split(/[\\/]/).filter(Boolean).pop() ?? path
+}
+
+function tableLocation(row: TriageRow) {
+  return `${fileName(row.file)} ${row.line}`
+}
+
 function showPath(element: Element, path = '') {
-  element.textContent = path.split(/[\\/]/).filter(Boolean).pop() ?? path
+  element.textContent = fileName(path)
   element.setAttribute('title', path)
 }
 
