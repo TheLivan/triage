@@ -107,6 +107,13 @@
     #detail .meta { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 4px 10px; }
     #detail .meta dt { color: var(--muted); }
     #detail .meta dd { margin: 0; overflow-wrap: anywhere; }
+    .verdict-block { padding: 9px 11px; border: 1px solid var(--border); border-left: 3px solid var(--muted); border-radius: 8px; background: var(--subtle); }
+    .verdict-block p { margin: 0; }
+    .verdict-block .reason { margin-top: 6px; color: var(--muted); }
+    .verdict-block[data-verdict="bug"] { border-left-color: var(--bug); background: color-mix(in srgb, var(--bug) 7%, var(--panel)); }
+    .verdict-block[data-verdict="false_positive"] { border-left-color: var(--fp); background: color-mix(in srgb, var(--fp) 7%, var(--panel)); }
+    .verdict-block[data-verdict="note"] { border-left-color: var(--note); background: color-mix(in srgb, var(--note) 7%, var(--panel)); }
+    .verdict-block[data-verdict="unsure"] { border-left-color: var(--unsure); background: color-mix(in srgb, var(--unsure) 7%, var(--panel)); }
     .badge { display: inline-block; padding: 1px 8px; border: 1px solid transparent; border-radius: 999px; background: var(--subtle); white-space: nowrap; font-weight: 600; }
     .bug { background: var(--bug-bg); color: var(--bug); }
     .false_positive { background: var(--fp-bg); color: var(--fp); border-color: var(--border); }

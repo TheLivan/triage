@@ -35,8 +35,10 @@ if (Array.from(agent.options).some(({ value }) => value === preferredAgent))
 const concurrency = document.querySelector<HTMLInputElement>('#concurrency')!
 const russian = document.querySelector<HTMLInputElement>('#russian')!
 russian.checked = localStorage.getItem('russian') === 'true'
-russian.onchange = () =>
+russian.onchange = () => {
   localStorage.setItem('russian', String(russian.checked))
+  schedulePaint()
+}
 const maxLevel = document.querySelector<HTMLSelectElement>('#max-level')!
 const start = document.querySelector<HTMLButtonElement>('#start')!
 const stopButton = document.querySelector<HTMLButtonElement>('#stop')!
@@ -213,6 +215,7 @@ function paint() {
     rootPath.getAttribute('title'),
     saved,
     busy,
+    russian.checked,
   )
 }
 

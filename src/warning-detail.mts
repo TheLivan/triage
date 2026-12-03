@@ -1,5 +1,5 @@
 import { highlightJava, type JavaState } from './highlight.mts'
-import type { Row as TriageRow } from './reports.ts'
+import type { Answer, Row as TriageRow } from './reports.ts'
 const detail = document.querySelector<HTMLElement>('#detail')
 
 let detailIndex = -2
@@ -13,13 +13,26 @@ const statusLabels: Record<TriageRow['status'], string> = {
   error: 'failed',
   stopped: 'stopped',
 }
-const verdictExplanations: Record<string, string> = {
-  bug: 'Likely a real defect: the model found an input or a state in which this code misbehaves.',
-  false_positive:
-    'Likely a false positive: the model found a reason this warning does not apply to the code.',
-  note: 'A remark: the model found the analyzer right, and the cited lines show the described behavior is correct. Whether to keep the code as is is the owner\u2019s call.',
-  unsure:
-    'Not enough context to decide: the model could not confirm or rule out a real defect.',
+const verdictExplanations: Record<
+  Answer['verdict'],
+  [english: string, russian: string]
+> = {
+  bug: [
+    'Likely a real defect: the model found input or state where this code misbehaves.',
+    'Похоже на реальный дефект: модель нашла входные данные или состояние, при которых код работает неправильно.',
+  ],
+  false_positive: [
+    'Likely a false positive: the model found why this warning does not apply.',
+    'Похоже на ложное срабатывание: модель нашла причину, по которой предупреждение к этому коду не относится.',
+  ],
+  note: [
+    'A remark: the described behavior is correct as written. Whether to keep it is the owner\u2019s call.',
+    'Замечание: поведение в указанных строках корректно. Оставлять код как есть — решение владельца.',
+  ],
+  unsure: [
+    'Not enough context to confirm or rule out a real defect.',
+    'Недостаточно контекста, чтобы подтвердить или исключить реальный дефект.',
+  ],
 }
 const statusExplanations: Record<TriageRow['status'], string> = {
   pending: 'Waiting to be triaged.',
@@ -94,9 +107,10 @@ export function renderDetail(
   root: string | null,
   saved: boolean,
   busy: boolean,
+  russian = false,
 ) {
   if (!detail) return
-  const key = row ? JSON.stringify([row, root, saved]) : 'empty'
+  const key = row ? JSON.stringify([row, root, saved, russian]) : 'empty'
   if (selected === detailIndex && key === detailKey) return
   const scroll = selected === detailIndex ? detail.scrollTop : 0
   detailIndex = selected
@@ -157,16 +171,20 @@ export function renderDetail(
     ),
   )
   if (row.answer) {
-    nodes.push(element('p', '', verdictExplanations[row.answer.verdict]))
-    nodes.push(
+    const answerVerdict = row.answer.verdict
+    const block = element('div', 'verdict-block')
+    block.dataset.verdict = answerVerdict
+    block.append(
+      element('p', '', verdictExplanations[answerVerdict][russian ? 1 : 0]),
       element(
         'p',
-        '',
-        row.answer.verdict === 'unsure'
-          ? `What is missing: ${row.answer.reason}`
-          : `Why: ${row.answer.reason}`,
+        'reason',
+        answerVerdict === 'unsure'
+          ? `${russian ? 'Чего не хватает' : 'What is missing'}: ${row.answer.reason}`
+          : `${russian ? 'Почему' : 'Why'}: ${row.answer.reason}`,
       ),
     )
+    nodes.push(block)
   } else if (row.status === 'error') {
     nodes.push(element('p', '', statusExplanations.error))
     nodes.push(
