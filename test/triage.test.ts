@@ -27,6 +27,7 @@ import {
   loadDiagnostics,
   parseAnswer,
   parseBatchAnswer,
+  triageInstructions,
 } from '../src/prompts.ts'
 import {
   runTriage,
@@ -111,6 +112,49 @@ test('validates plain and fenced answers', () => {
   assert.throws(() => parseAnswer('garbage'), /not valid JSON/)
 })
 
+test('keeps an optional reasoning chain trimmed and bounded', () => {
+  const answer = {
+    verdict: 'bug',
+    confidence: 'high',
+    reason: 'The operands are identical.',
+  }
+  assert.match(triageInstructions, /"reasoning": "<3-6 numbered steps/)
+  assert.deepEqual(
+    parseAnswer(
+      JSON.stringify({ ...answer, reasoning: '  1. Claim.\n2. Check.  ' }),
+    ),
+    { ...answer, reasoning: '1. Claim.\n2. Check.' },
+  )
+  assert.deepEqual(parseAnswer(JSON.stringify(answer)), answer)
+  assert.deepEqual(
+    parseAnswer(JSON.stringify({ ...answer, reasoning: 42 })),
+    answer,
+  )
+  assert.deepEqual(
+    parseAnswer(JSON.stringify({ ...answer, reasoning: '   ' })),
+    answer,
+  )
+  assert.deepEqual(
+    parseAnswer(
+      JSON.stringify({
+        ...answer,
+        reasoning: [' 1. Claim.', '', '2. Check. ', 42],
+      }),
+    ),
+    { ...answer, reasoning: '1. Claim.\n2. Check.' },
+  )
+  assert.equal(
+    parseAnswer(JSON.stringify({ ...answer, reasoning: 'x'.repeat(9000) }))
+      .reasoning?.length,
+    8000,
+  )
+  assert.equal(
+    parseAnswer(JSON.stringify({ ...answer, reasoning: ['x'.repeat(9000)] }))
+      .reasoning?.length,
+    8000,
+  )
+})
+
 test('builds a batch prompt with the original prompt in each id section', () => {
   const warning = {
     code: 'V6001',
@@ -132,6 +176,7 @@ test('builds a batch prompt with the original prompt in each id section', () => 
   ]).split('\n\n### ')
 
   assert.match(instruction, /independently.*ONLY with a JSON array/)
+  assert.match(instruction, /"reasoning": "<3-6 numbered steps in one string>"/)
   assert.deepEqual(sections, [`id=3\n${first}`, `id=7\n${second}`])
   assert.match(sections[0], /Identical operands/)
   assert.match(sections[1], /A reference may be null when dereferenced/)
@@ -226,6 +271,16 @@ test('keeps valid batch answers and ignores invalid elements and ids', () => {
     { ...batchAnswer, id: 7 },
   ])
   assert.deepEqual(parseBatchAnswer(invalidFirst, [7]), new Map())
+})
+
+test('keeps the reasoning chain per batch id', () => {
+  const json = JSON.stringify([
+    { ...batchAnswer, id: 3, reasoning: '1. Checked a.java:2.' },
+    { ...batchAnswer, id: 7 },
+  ])
+  const answers = parseBatchAnswer(json, [3, 7])
+  assert.equal(answers.get(3)?.reasoning, '1. Checked a.java:2.')
+  assert.equal(answers.get(7)?.reasoning, undefined)
 })
 
 test('detects a local source root from all report positions', async (t) => {
@@ -798,6 +853,40 @@ test('round-trips the JSON export', () => {
   assert.equal(imported.rows[1].error, 'Failed.')
 })
 
+test('round-trips the optional reasoning chain through the JSON export', () => {
+  const warning = {
+    code: 'V6048',
+    level: 2,
+    message: 'Check',
+    file: 'a.java',
+    line: 2,
+    positions: [{ file: 'a.java', line: 2 }],
+  }
+  const answer = {
+    verdict: 'note',
+    confidence: 'high',
+    reason: 'Intended.',
+    reasoning: '1. The zero term is kept for symmetry at a.java:2.',
+  }
+  const rows: Row[] = [{ ...warning, status: 'done', answer }]
+  const text = JSON.stringify(exportResults(rows, noUsage))
+  assert.deepEqual(parseResults(text, false).rows[0].answer, answer)
+  const saved = JSON.stringify({
+    rows: [
+      {
+        ...warning,
+        status: 'done',
+        answer: { ...answer, reasoning: ['1. First.', '2. Second.'] },
+      },
+    ],
+    usage: noUsage,
+  })
+  assert.deepEqual(parseResults(saved, false).rows[0].answer, {
+    ...answer,
+    reasoning: '1. First.\n2. Second.',
+  })
+})
+
 test('opens legacy CSV with quoted multiline reasons and drive-letter paths', () => {
   const record =
     '"V2","2","C:/src/a.cpp:42","Check, again","unsure","low","Missing ""x"".\r\nMore.","done"'
@@ -997,7 +1086,7 @@ test('parallel batches submit each warning once with the selected reason languag
     confirm: async () => true,
     estimate: async () => ({ limits: [] }),
     request: async (prompt) => {
-      assert.match(prompt, /"reason" in Russian/)
+      assert.match(prompt, /"reason" and "reasoning" in Russian/)
       const messages = [...prompt.matchAll(/^Message: (W\d+)$/gm)].map(
         (match) => match[1],
       )

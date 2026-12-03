@@ -6,6 +6,7 @@ export type Answer = {
   verdict: (typeof verdicts)[number]
   confidence: (typeof confidences)[number]
   reason: string
+  reasoning?: string
 }
 
 type Position = { file: string; line: number }
@@ -47,19 +48,30 @@ export const noUsage: Usage = {
   cacheWrite: 0,
 }
 
+function reasoningText(value: unknown): string | undefined {
+  const steps = (Array.isArray(value) ? value : [value]).flatMap((step) =>
+    typeof step === 'string' && step.trim() ? [step.trim()] : [],
+  )
+  // Cap the optional chain so a runaway answer cannot bloat exports and IPC.
+  return steps.length ? steps.join('\n').slice(0, 8000) : undefined
+}
+
 export function validateAnswer(value: unknown): Answer {
-  const { verdict, confidence, reason } = object(value)
+  const { verdict, confidence, reason, reasoning } = object(value)
   const validVerdict = verdicts.find((option) => option === verdict)
   if (!validVerdict) throw new Error('Agent returned an invalid verdict.')
   const validConfidence = confidences.find((option) => option === confidence)
   if (!validConfidence) throw new Error('Agent returned an invalid confidence.')
   if (typeof reason !== 'string' || !reason.trim())
     throw new Error('Agent returned an empty or invalid reason.')
-  return {
+  const answer: Answer = {
     verdict: validVerdict,
     confidence: validConfidence,
     reason: reason.trim(),
   }
+  const chain = reasoningText(reasoning)
+  if (chain) answer.reasoning = chain
+  return answer
 }
 
 export function parseReport(text: string): Warning[] {

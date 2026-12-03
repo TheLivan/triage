@@ -110,6 +110,9 @@
     .verdict-block { padding: 9px 11px; border: 1px solid var(--border); border-left: 3px solid var(--muted); border-radius: 8px; background: var(--subtle); }
     .verdict-block p { margin: 0; }
     .verdict-block .reason { margin-top: 6px; color: var(--muted); }
+    .verdict-block .reasoning-chain { margin-top: 6px; }
+    .verdict-block .reasoning-chain summary { cursor: pointer; color: var(--muted); }
+    .verdict-block .reasoning-steps { margin-top: 6px; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 13px; line-height: 1.5; }
     .verdict-block[data-verdict="bug"] { border-left-color: var(--bug); background: color-mix(in srgb, var(--bug) 7%, var(--panel)); }
     .verdict-block[data-verdict="false_positive"] { border-left-color: var(--fp); background: color-mix(in srgb, var(--fp) 7%, var(--panel)); }
     .verdict-block[data-verdict="note"] { border-left-color: var(--note); background: color-mix(in srgb, var(--note) 7%, var(--panel)); }

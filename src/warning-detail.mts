@@ -184,6 +184,19 @@ export function renderDetail(
           : row.answer.reason,
       ),
     )
+    if (row.answer.reasoning) {
+      const chain = element('details', 'reasoning-chain')
+      chain.open = true
+      chain.append(
+        element(
+          'summary',
+          '',
+          russian ? 'Цепочка рассуждений' : 'Reasoning chain',
+        ),
+        element('div', 'reasoning-steps', row.answer.reasoning),
+      )
+      block.append(chain)
+    }
     nodes.push(block)
   } else if (row.status === 'error') {
     nodes.push(element('p', '', statusExplanations.error))
