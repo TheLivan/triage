@@ -263,10 +263,17 @@ ipcMain.handle(
       usage = addUsage(usage, call)
     }
 
+    let unwatchClose: (() => void) | undefined
     try {
       send({ started: true })
       active = await connectAgent(agent, signal)
       signal.throwIfAborted()
+      unwatchClose = active.onClose((error) => {
+        if (!signal.aborted) {
+          runError ??= error.message
+          controller.abort()
+        }
+      })
       const request = active.request(model, effort, onPromptUsage)
       rows = []
       usage = noUsage
@@ -290,6 +297,7 @@ ipcMain.handle(
         rows,
         root: projectRoot,
         diagnostics,
+        effort,
         concurrency,
         russian,
         signal,
@@ -320,8 +328,9 @@ ipcMain.handle(
       })
     } catch (error) {
       if (!signal.aborted)
-        runError = error instanceof Error ? error.message : String(error)
+        runError ??= error instanceof Error ? error.message : String(error)
     } finally {
+      unwatchClose?.()
       active?.close()
       active = undefined
       run = undefined

@@ -1,7 +1,7 @@
 import type { ChildProcessWithoutNullStreams } from 'node:child_process'
 import { rm } from 'node:fs/promises'
 import { StringDecoder } from 'node:string_decoder'
-import type { AnswerRequest } from './triage.ts'
+import { FatalError, type AnswerRequest } from './triage.ts'
 import { withTriageInstructions } from './prompts.ts'
 
 type Message = Record<string, unknown>
@@ -80,7 +80,8 @@ function configs(value: unknown): Config[] {
 export class AcpClient {
   private supportsClose = false
   private nextId = 0
-  private failure?: Error
+  private failure?: FatalError
+  private closeListeners = new Set<(error: FatalError) => void>()
   private pending = new Map<
     number,
     (error: Error | undefined, result?: Message) => void
@@ -164,16 +165,35 @@ export class AcpClient {
     })
   }
 
+  onClose(listener: (error: FatalError) => void) {
+    if (this.failure) {
+      listener(this.failure)
+      return () => {}
+    }
+    this.closeListeners.add(listener)
+    return () => {
+      this.closeListeners.delete(listener)
+    }
+  }
+
   close(error = new Error('ACP transport closed.')) {
     if (this.failure) return
-    this.failure = error
+    const failure =
+      error instanceof FatalError
+        ? error
+        : new FatalError(error.message, { cause: error })
+    this.failure = failure
     clearTimeout(this.stopping)
-    for (const finish of this.pending.values()) finish(error)
     if (this.child.exitCode === null && this.child.signalCode === null)
       this.child.kill('SIGKILL')
     this.child.stdin.destroy()
     this.child.stdout.destroy()
     this.child.stderr.destroy()
+    const listeners = [...this.closeListeners]
+    this.closeListeners.clear()
+    // Notify close listeners before rejecting pending calls so run cancellation happens first.
+    for (const listener of listeners) listener(failure)
+    for (const finish of this.pending.values()) finish(failure)
   }
 
   stop() {
