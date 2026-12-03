@@ -5,6 +5,7 @@ import {
   parseAnswer,
   parseBatchAnswer,
   type BatchItem,
+  type Diagnostic,
 } from './prompts.ts'
 import { sourceSnippet } from './sources.ts'
 
@@ -88,7 +89,7 @@ export type TriageRun = {
   request: AnswerRequest
   rows: Row[]
   root: string
-  diagnostics: ReadonlyMap<string, string>
+  diagnostics: ReadonlyMap<string, Diagnostic>
   russian?: boolean
   concurrency: number
   signal: AbortSignal
@@ -137,7 +138,7 @@ export async function runTriage({
     for (let id = start; id < end && !signal.aborted; id++) {
       const row = rows[id]
       try {
-        row.snippet = await sourceSnippet(root, row)
+        row.snippet = await sourceSnippet(root, row, diagnostics, signal)
         batch.push({
           id,
           prompt: buildPrompt(row, row.snippet, diagnostics, russian),

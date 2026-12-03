@@ -177,7 +177,7 @@ ipcMain.handle('open-root', async () => {
 
 ipcMain.handle('context', async (_event, index: number) => {
   if (!root || !Number.isSafeInteger(index) || !rows[index]) return
-  return sourceSnippet(root, rows[index])
+  return sourceSnippet(root, rows[index], diagnostics)
 })
 
 ipcMain.handle('options', async (_event, agent: string, model: string) => {

@@ -332,23 +332,279 @@ test('guards source paths and builds a marked snippet', async (t) => {
   )
 })
 
-test('limits the primary Java snippet to 60 lines on each side', async (t) => {
+test('selects the annotated Java method, class header and every reported line once', async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'triage-test-'))
   t.after(() => rm(root, { recursive: true, force: true }))
-  await writeFile(join(root, 'Main.java'), Array(200).fill('code').join('\n'))
-  const snippet = await sourceSnippet(root, {
-    code: 'V6001',
+  const lines = [
+    'class Main extends Base {',
+    ' int unrelated() { return 0; }',
+    ' @Inject(',
+    '   names = {"a", "b"})',
+    ' void run(int x) {',
+    '   String braces = "}"; /* } */',
+    '   String block = """',
+    '  }',
+    '  """;',
+    ...Array(160).fill('   work();'),
+    ' }',
+    ' void other() {}',
+    '}',
+  ]
+  await writeFile(join(root, 'Main.java'), lines.join('\n'))
+  const warning = {
+    code: 'V6022',
     level: 1,
-    message: 'Test',
+    message: 'unused',
     file: 'Main.java',
-    line: 100,
+    line: 5,
+    positions: [{ file: 'Main.java', line: 161 }],
+  }
+  const snippet = await sourceSnippet(root, warning, diagnostics)
+  assert.match(snippet, /class Main extends Base/)
+  assert.match(snippet, /@Inject/)
+  assert.match(snippet, />> 5 \| {2}void run/)
+  assert.match(snippet, />> 161 \|/)
+  assert.match(snippet, /170 \| {2}}/)
+  assert.doesNotMatch(snippet, /unrelated|other|Partial/)
+})
+
+test('marks an oversized Java method as partial and keeps the guard and assignments', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'triage-test-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const lines = [
+    'class Huge {',
+    ' int run(int input) {',
+    '   int x = input;',
+    ...Array(1500).fill('   unrelated();'),
+    '   if (x > 0) {',
+    '     return x;',
+    '   }',
+    '   return 0;',
+    ' }',
+    '}',
+  ]
+  await writeFile(join(root, 'Huge.java'), lines.join('\n'))
+  const snippet = await sourceSnippet(
+    root,
+    {
+      code: 'V6014',
+      file: 'Huge.java',
+      line: 1505,
+      level: 1,
+      message: 'result',
+      positions: [],
+    },
+    diagnostics,
+  )
+  assert.match(snippet, /int run\(int input\)/)
+  assert.match(snippet, /int x = input/)
+  assert.match(snippet, /if \(x > 0\)/)
+  assert.match(snippet, />> 1505 \|/)
+  assert.match(snippet, /Partial Java context/)
+  assert.doesNotMatch(snippet, /unrelated/)
+})
+
+test('collects same-class callers, producer bodies and base declarations by diagnostic', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'triage-test-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  await writeFile(
+    join(root, 'Base.java'),
+    'class Base {\n int compareTo(Object x) { return 1; }\n}',
+  )
+  await writeFile(
+    join(root, 'Main.java'),
+    [
+      'class Main extends Base {',
+      ' String value() { return null; }',
+      ' void run() {',
+      '   value().trim();',
+      ' }',
+      ' void caller() { run(); }',
+      ' int compareTo(String x) { return 1; }',
+      '}',
+    ].join('\n'),
+  )
+  const warning = {
+    code: 'V6008',
+    file: 'Main.java',
+    line: 4,
+    level: 1,
+    message: 'null',
     positions: [],
-  })
-  const lines = snippet.split('\n')
-  assert.equal(lines.length, 121)
-  assert.equal(lines[0], '   40 | code')
-  assert.equal(lines[60], '>> 100 | code')
-  assert.equal(lines[120], '   160 | code')
+  }
+  const calls = await sourceSnippet(root, warning, diagnostics)
+  assert.match(calls, /String value/)
+  assert.match(calls, /void caller/)
+  assert.doesNotMatch(calls, /compareTo/)
+  const type = await sourceSnippet(
+    root,
+    { ...warning, code: 'V6056', line: 7 },
+    diagnostics,
+  )
+  assert.match(type, /Base declaration: .*Base.java/)
+  assert.match(type, /compareTo\(Object/)
+})
+
+test('follows a nullable alias to its imported producer and includes the guard at a parameter caller', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'triage-test-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  await mkdir(join(root, 'api'))
+  await writeFile(
+    join(root, 'api', 'Source.java'),
+    'package api;\npublic class Source {\n public static Object load() { return null; }\n}',
+  )
+  await writeFile(
+    join(root, 'Main.java'),
+    [
+      'import api.Source;',
+      'class Main {',
+      ' void use(Object input) {',
+      '   Object first = Source.load();',
+      '   Object second = first;',
+      '   second.toString();',
+      '   input.toString();',
+      ' }',
+      ' void use() {}',
+      '}',
+    ].join('\n'),
+  )
+  await writeFile(
+    join(root, 'Caller.java'),
+    [
+      'class Caller {',
+      ' void start(Main m, Object value) {',
+      '  m.use();',
+      '  if (value != null) {',
+      '    m.use(value);',
+      '  }',
+      ' }',
+      '}',
+    ].join('\n'),
+  )
+  const warning = {
+    code: 'V6008',
+    file: 'Main.java',
+    line: 6,
+    message: "Potential null dereference of 'second'.",
+    level: 1,
+    positions: [],
+  }
+  const alias = await sourceSnippet(root, warning, diagnostics)
+  assert.match(alias, /public static Object load\(\) \{ return null/)
+  const input = await sourceSnippet(
+    root,
+    { ...warning, line: 7, message: "Potential null dereference of 'input'." },
+    diagnostics,
+  )
+  assert.match(input, /Candidate caller \(argument for input\): Caller.java/)
+  assert.match(input, /if \(value != null\)/)
+  assert.match(input, /m\.use\(value\)/)
+  assert.doesNotMatch(input, /m\.use\(\)/)
+})
+
+test('includes the monitor and writes to the reported volatile field', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'triage-test-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  await writeFile(
+    join(root, 'Counter.java'),
+    [
+      'class Counter {',
+      ' volatile int generation;',
+      ' void unrelated() {}',
+      ' void first() {',
+      '  synchronized (this) {',
+      '   generation++;',
+      '  }',
+      ' }',
+      ' synchronized void second() {',
+      '  --generation;',
+      ' }',
+      '}',
+    ].join('\n'),
+  )
+  const snippet = await sourceSnippet(
+    root,
+    {
+      code: 'V6074',
+      file: 'Counter.java',
+      line: 6,
+      message: "Inspect 'generation'.",
+      level: 1,
+      positions: [],
+    },
+    diagnostics,
+  )
+  for (const text of [
+    'volatile int generation',
+    'synchronized (this)',
+    'synchronized void second',
+    '--generation',
+  ])
+    assert.ok(snippet.includes(text))
+  assert.doesNotMatch(snippet, /unrelated/)
+})
+
+test('finds distinct return-value uses across Java files and ignores unrelated receivers and overloads', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'triage-test-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  await writeFile(
+    join(root, 'Service.java'),
+    'class Service {\n int check(int x) { return x; }\n int check() { return 99; }\n}',
+  )
+  await writeFile(
+    join(root, 'Main.java'),
+    'class Main {\n void run(Service service) {\n  service.check(1);\n }\n}',
+  )
+  await writeFile(
+    join(root, 'Caller.java'),
+    [
+      'class Caller {',
+      ' int run(Service service, Other other) {',
+      '  other.check(999);',
+      '  service.check();',
+      '  service.check(2);',
+      '  return service.check(3);',
+      ' }',
+      '}',
+    ].join('\n'),
+  )
+  const warning = {
+    code: 'V6121',
+    file: 'Main.java',
+    line: 3,
+    message: "Consider inspecting the 'check' method.",
+    level: 1,
+    positions: [],
+  }
+  const snippet = await sourceSnippet(root, warning, diagnostics)
+  assert.match(snippet, /Candidate caller \(result used\): Caller.java/)
+  assert.match(snippet, /Candidate caller \(result discarded\): Caller.java/)
+  assert.match(snippet, /return service\.check\(3\)/)
+  assert.match(snippet, /service\.check\(2\)/)
+  assert.doesNotMatch(snippet, /999|return 99|service\.check\(\);/)
+  await writeFile(
+    join(root, 'Caller.java'),
+    [
+      'class Caller {',
+      ' void run(Service service, boolean active) {',
+      '  while (active) service.check(2);',
+      '  while (service.check(3) > 0) {}',
+      ' }',
+      '}',
+    ].join('\n'),
+  )
+  const loops = await sourceSnippet(root, warning, diagnostics)
+  const examples = loops.split('\n\n')
+  assert.ok(
+    examples
+      .find((part) => part.includes('(result discarded)'))
+      ?.includes('while (active) service.check(2);'),
+  )
+  assert.ok(
+    examples
+      .find((part) => part.includes('(result used)'))
+      ?.includes('while (service.check(3) > 0)'),
+  )
 })
 
 test('adds short snippets for related positions and skips unreadable ones', async (t) => {
@@ -759,4 +1015,55 @@ test('parallel batches submit each warning once with the selected reason languag
   })
   assert.deepEqual(submitted.sort(), rows.map((row) => row.message).sort())
   assert.ok(rows.every((row) => row.answer?.reason === row.message))
+})
+
+test('V6022 distinguishes an ignored constructor argument from a supported behavior claim', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'triage-test-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  await writeFile(
+    join(root, 'Entry.java'),
+    [
+      'package example;',
+      'class Entry {',
+      ' void render() {',
+      '  Splitter splitter = new Splitter();',
+      '  splitter.split();',
+      ' }',
+      ' static class Builder {',
+      '  Builder(int size) {}',
+      '  Builder(int size, Splitter splitter) {}',
+      ' }',
+      '}',
+    ].join('\n'),
+  )
+  const caller = join(root, 'Use.java')
+  await writeFile(
+    caller,
+    'package example;\nclass Use {\n Entry.Builder build() {\n  return new Entry.Builder(1);\n }\n}',
+  )
+  const warning = {
+    code: 'V6022',
+    file: 'Entry.java',
+    line: 9,
+    message: "Parameter 'splitter' is not used inside constructor body.",
+    level: 1,
+    positions: [],
+  }
+  const snippet = await sourceSnippet(root, warning, diagnostics)
+  assert.match(snippet, /Builder\(int size\) \{\}/)
+  assert.match(snippet, /splitter\.split\(\)/)
+  assert.match(snippet, /No matching direct constructor call/)
+  assert.doesNotMatch(snippet, /return new Entry.Builder\(1\)/)
+  assert.match(
+    buildPrompt(warning, snippet, diagnostics),
+    /If the required effect is unknown, use unsure/,
+  )
+  await writeFile(
+    caller,
+    'package example;\nimport example.Entry.Builder;\nclass Use {\n Builder build(Splitter custom) {\n  return new Builder(1, custom);\n }\n}',
+  )
+  const used = await sourceSnippet(root, warning, diagnostics)
+  assert.match(used, /Candidate caller .*Use.java/)
+  assert.match(used, /new Builder\(1, custom\)/)
+  assert.doesNotMatch(used, /No matching direct constructor call/)
 })
