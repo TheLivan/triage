@@ -9,6 +9,23 @@ import {
 } from './prompts.ts'
 import { sourceSnippet } from './sources.ts'
 
+export class FatalError extends Error {}
+
+function effortTimeoutScale(effort = '') {
+  const value = effort.trim().toLowerCase()
+  if (/(?:^|[^a-z])(?:xhigh|extra[-_ ]?high|max)(?:$|[^a-z])/.test(value))
+    return 3
+  if (/(?:^|[^a-z])high(?:$|[^a-z])/.test(value)) return 2
+  if (/(?:^|[^a-z])(?:medium|med)(?:$|[^a-z])/.test(value)) return 1.5
+  return 1
+}
+
+export function promptTimeout(count: number, effort?: string) {
+  return Math.round(
+    (60_000 + 20_000 * Math.max(0, count - 1)) * effortTimeoutScale(effort),
+  )
+}
+
 export type AnswerRequest = (
   prompt: string,
   signal: AbortSignal,
@@ -21,6 +38,7 @@ export async function triageBatch(
   batch: readonly BatchItem[],
   signal: AbortSignal,
   onUsage: (usage: Usage) => void,
+  effort?: string,
 ): Promise<Map<number, Answer>> {
   const local = batch.map(({ prompt }, index) => ({ id: index + 1, prompt }))
   let answer: string
@@ -29,7 +47,7 @@ export async function triageBatch(
       buildBatchPrompt(local),
       signal,
       onUsage,
-      60_000 + 20_000 * (batch.length - 1),
+      promptTimeout(batch.length, effort),
     )
   } catch (error) {
     if (error instanceof Error && error.name === 'TimeoutError')
@@ -48,11 +66,12 @@ export async function triage(
   prompt: string,
   signal: AbortSignal,
   onUsage: (usage: Usage) => void,
+  effort?: string,
 ): Promise<Answer> {
   for (let attempt = 1; ; attempt++) {
     let answer: string
     try {
-      answer = await request(prompt, signal, onUsage)
+      answer = await request(prompt, signal, onUsage, promptTimeout(1, effort))
     } catch (error) {
       if (
         attempt < 2 &&
@@ -90,6 +109,7 @@ export type TriageRun = {
   rows: Row[]
   root: string
   diagnostics: ReadonlyMap<string, Diagnostic>
+  effort?: string
   russian?: boolean
   concurrency: number
   signal: AbortSignal
@@ -107,6 +127,7 @@ export async function runTriage({
   rows,
   root,
   diagnostics,
+  effort,
   russian,
   concurrency,
   signal,
@@ -126,6 +147,16 @@ export async function runTriage({
         error: error instanceof Error ? error.message : String(error),
       })
     }
+  }
+  let fatalError: FatalError | undefined
+  const stopOnFatal = (error: unknown) => {
+    if (signal.aborted) return true
+    if (error instanceof FatalError) {
+      fatalError ??= error
+      abort()
+      return true
+    }
+    return false
   }
 
   let next = 0
@@ -155,10 +186,10 @@ export async function runTriage({
     let answers: Map<number, Answer>
     try {
       answers = batchable
-        ? await triageBatch(request, batch, signal, onUsage)
+        ? await triageBatch(request, batch, signal, onUsage, effort)
         : new Map()
     } catch (error) {
-      for (const { id } of batch) fail(id, error)
+      if (!stopOnFatal(error)) for (const { id } of batch) fail(id, error)
       return
     }
     if (signal.aborted) return
@@ -168,9 +199,10 @@ export async function runTriage({
       if (signal.aborted) return
       if (answers.has(id)) continue
       try {
-        const answer = await triage(request, prompt, signal, onUsage)
+        const answer = await triage(request, prompt, signal, onUsage, effort)
         if (!signal.aborted) updateRow(id, { status: 'done', answer })
       } catch (error) {
+        if (stopOnFatal(error)) return
         fail(id, error)
       }
     }
@@ -205,6 +237,7 @@ export async function runTriage({
     await Promise.all(
       Array.from({ length: Math.min(concurrency, rows.length) }, worker),
     )
+    if (fatalError) throw fatalError
   } finally {
     if (signal.aborted) {
       rows.forEach((row, index) => {

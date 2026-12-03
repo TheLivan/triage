@@ -1,12 +1,16 @@
 import assert from 'node:assert/strict'
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
 import { once } from 'node:events'
+import { copyFile, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { setImmediate as yieldToIO } from 'node:timers/promises'
 import { test, type TestContext } from 'node:test'
 import { AcpClient } from '../src/acp.ts'
-import { connectAgent } from '../src/agents.ts'
-import { withTriageInstructions } from '../src/prompts.ts'
-import { triage } from '../src/triage.ts'
+import { connectAgent, resolveAgentLaunch } from '../src/agents.ts'
+import { loadDiagnostics, withTriageInstructions } from '../src/prompts.ts'
+import { parseReport } from '../src/reports.ts'
+import { FatalError, runTriage, triage } from '../src/triage.ts'
 import { goQuotaRows, parseGoQuota, usageText } from '../src/usage.ts'
 
 const fixture = String.raw`
@@ -581,3 +585,287 @@ test('ACP restricts launch commands and rejects relative overrides', async (t) =
   process.env.TRIAGE_CODEX_BIN = 'codex-acp'
   await assert.rejects(connectAgent('codex', signal), /absolute path/)
 })
+
+test('ACP transport close notifies listeners and stops runTriage with a fatal error', async (t) => {
+  const { client, controller, signal } = await mock(t)
+  const root = await mkdtemp(join(tmpdir(), 'triage-acp-run-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  await writeFile(join(root, 'main.cpp'), 'line\n'.repeat(12))
+  const rows = parseReport(
+    JSON.stringify({
+      warnings: Array.from({ length: 10 }, (_, i) => ({
+        code: 'V6001',
+        level: 1,
+        message: `W${i + 1}`,
+        positions: [{ file: 'main.cpp', line: i + 1 }],
+      })),
+    }),
+  ).map((warning) => ({ ...warning, status: 'pending' as const }))
+
+  const closedErrors: Error[] = []
+  client.onClose((error) => {
+    closedErrors.push(error)
+    if (!signal.aborted) controller.abort()
+  })
+  const baseRequest = client.request('', '', () => {})
+  let calls = 0
+  await runTriage({
+    rows,
+    root,
+    diagnostics: loadDiagnostics(join(import.meta.dirname, '..')),
+    concurrency: 1,
+    signal,
+    abort: () => controller.abort(),
+    onRow: () => {},
+    onUsage: () => {},
+    estimate: async () => ({ limits: [] }),
+    confirm: async () => true,
+    request: async (prompt, runSignal, onUsage, timeout) => {
+      calls++
+      if (calls === 1) {
+        const answer = await baseRequest('default', runSignal, onUsage, timeout)
+        return JSON.stringify(
+          Array.from({ length: 5 }, (_, i) => ({
+            id: i + 1,
+            ...JSON.parse(answer),
+          })),
+        )
+      }
+      return baseRequest('exit', runSignal, onUsage, timeout)
+    },
+  })
+
+  assert.equal(closedErrors.length, 1)
+  assert.ok(closedErrors[0] instanceof FatalError)
+  assert.match(
+    closedErrors[0].message,
+    /ACP process exited \(7\)|ACP stdout closed/,
+  )
+  assert.equal(calls, 2)
+  assert.deepEqual(
+    rows.map((row) => row.status),
+    [
+      'done',
+      'done',
+      'done',
+      'done',
+      'done',
+      'stopped',
+      'stopped',
+      'stopped',
+      'stopped',
+      'stopped',
+    ],
+  )
+})
+
+test('Windows launch resolution handles Codex npm shims, Cursor versions, and overrides', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'triage-win-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+
+  const npmBin = join(root, 'npm')
+  const codexScript = join(
+    npmBin,
+    'node_modules',
+    '@agentclientprotocol',
+    'codex-acp',
+    'dist',
+    'index.js',
+  )
+  await mkdir(
+    join(npmBin, 'node_modules', '@agentclientprotocol', 'codex-acp', 'dist'),
+    {
+      recursive: true,
+    },
+  )
+  await writeFile(codexScript, 'console.log("ok")\n')
+  const codexCmd = join(npmBin, 'codex-acp.cmd')
+  await writeFile(
+    codexCmd,
+    '@ECHO off\r\nIF EXIST "%dp0%\\node.exe" (SET "_prog=%dp0%\\node.exe")\r\n"%_prog%" "%dp0%\\node_modules\\@agentclientprotocol\\codex-acp\\dist\\index.js" %*\r\n',
+  )
+  assert.deepEqual(
+    await resolveAgentLaunch('codex', [], {
+      platform: 'win32',
+      env: { PATH: `"${npmBin}"` },
+    }),
+    {
+      binary: process.execPath,
+      args: [codexScript],
+      env: { ELECTRON_RUN_AS_NODE: '1' },
+    },
+  )
+  assert.deepEqual(
+    await resolveAgentLaunch('codex', [], {
+      platform: 'win32',
+      env: { TRIAGE_CODEX_BIN: codexCmd },
+    }),
+    {
+      binary: process.execPath,
+      args: [codexScript],
+      env: { ELECTRON_RUN_AS_NODE: '1' },
+    },
+  )
+  assert.deepEqual(
+    await resolveAgentLaunch('codex', [], {
+      platform: 'win32',
+      env: { TRIAGE_CODEX_BIN: codexScript },
+    }),
+    {
+      binary: process.execPath,
+      args: [codexScript],
+      env: { ELECTRON_RUN_AS_NODE: '1' },
+    },
+  )
+
+  const pnpmBin = join(root, 'pnpm')
+  const pnpmScript = join(pnpmBin, 'global', 'codex.mjs')
+  await mkdir(join(pnpmBin, 'global'), { recursive: true })
+  await writeFile(pnpmScript, 'export {}\n')
+  await writeFile(
+    join(pnpmBin, 'codex-acp.cmd'),
+    '@ECHO off\r\nnode "%~dp0\\global\\codex.mjs" %*\r\n',
+  )
+  assert.deepEqual(
+    await resolveAgentLaunch('codex', [], {
+      platform: 'win32',
+      env: { PATH: pnpmBin },
+    }),
+    {
+      binary: process.execPath,
+      args: [pnpmScript],
+      env: { ELECTRON_RUN_AS_NODE: '1' },
+    },
+  )
+
+  const brokenCmd = join(root, 'broken.cmd')
+  await writeFile(
+    brokenCmd,
+    '@ECHO off\r\nIF EXIST "%dp0%\\node.exe" (SET "_prog=%dp0%\\node.exe")\r\n"%_prog%" "%dp0%\\missing.js" %*\r\n',
+  )
+  await writeFile(join(root, 'node.exe'), '')
+  await assert.rejects(
+    resolveAgentLaunch('codex', [], {
+      platform: 'win32',
+      env: { TRIAGE_CODEX_BIN: brokenCmd },
+    }),
+    /Windows script/,
+  )
+
+  const localAppData = join(root, 'LocalAppData')
+  const cursorRoot = join(localAppData, 'cursor-agent')
+  const older = join(cursorRoot, 'versions', '2026.11.20-abcdef1')
+  const middle = join(cursorRoot, 'versions', '2026.12.02-8b70b6c')
+  const latest = join(cursorRoot, 'versions', '2026.12.02-14-30-00-1234567')
+  const staged = join(cursorRoot, 'versions', '2026.12.03-9999999.new')
+  for (const dir of [older, middle, latest, staged]) {
+    await mkdir(dir, { recursive: true })
+    await writeFile(join(dir, 'node.exe'), '')
+    await writeFile(join(dir, 'index.js'), '')
+  }
+  const cursorCmd = join(cursorRoot, 'agent.cmd')
+  await writeFile(cursorCmd, '@echo off\r\npowershell -File agent.ps1 %*\r\n')
+
+  const expectedCursor = {
+    binary: join(latest, 'node.exe'),
+    args: [join(latest, 'index.js'), 'acp'],
+  }
+  assert.deepEqual(
+    await resolveAgentLaunch('cursor', ['acp'], {
+      platform: 'win32',
+      env: { PATH: cursorRoot },
+    }),
+    expectedCursor,
+  )
+  assert.deepEqual(
+    await resolveAgentLaunch('cursor', ['acp'], {
+      platform: 'win32',
+      env: { PATH: '', LOCALAPPDATA: localAppData },
+    }),
+    expectedCursor,
+  )
+  assert.deepEqual(
+    await resolveAgentLaunch('cursor', ['acp'], {
+      platform: 'win32',
+      env: { TRIAGE_CURSOR_BIN: cursorCmd },
+    }),
+    expectedCursor,
+  )
+  assert.deepEqual(
+    await resolveAgentLaunch('cursor', ['acp'], {
+      platform: 'win32',
+      env: { TRIAGE_CURSOR_BIN: join(latest, 'index.js') },
+    }),
+    expectedCursor,
+  )
+})
+
+test(
+  'connectAgent launches Codex and Cursor Windows shims without a shell',
+  { skip: process.platform !== 'win32' },
+  async (t) => {
+    const root = await mkdtemp(join(tmpdir(), 'triage-win-live-'))
+    t.after(() =>
+      rm(root, {
+        recursive: true,
+        force: true,
+        maxRetries: 10,
+        retryDelay: 50,
+      }),
+    )
+
+    const npmBin = join(root, 'npm')
+    const codexScript = join(
+      npmBin,
+      'node_modules',
+      '@agentclientprotocol',
+      'codex-acp',
+      'dist',
+      'index.js',
+    )
+    await mkdir(
+      join(npmBin, 'node_modules', '@agentclientprotocol', 'codex-acp', 'dist'),
+      { recursive: true },
+    )
+    await writeFile(codexScript, fixture)
+    const codexCmd = join(npmBin, 'codex-acp.cmd')
+    await writeFile(
+      codexCmd,
+      '@ECHO off\r\n"%_prog%" "%dp0%\\node_modules\\@agentclientprotocol\\codex-acp\\dist\\index.js" %*\r\n',
+    )
+
+    const cursorRoot = join(root, 'cursor-agent')
+    const versionDir = join(cursorRoot, 'versions', '2026.12.02-8b70b6c')
+    await mkdir(versionDir, { recursive: true })
+    await copyFile(process.execPath, join(versionDir, 'node.exe'))
+    await writeFile(join(versionDir, 'index.js'), fixture)
+    const cursorCmd = join(cursorRoot, 'agent.cmd')
+    await writeFile(cursorCmd, '@echo off\r\n')
+
+    const priorCodex = process.env.TRIAGE_CODEX_BIN
+    const priorCursor = process.env.TRIAGE_CURSOR_BIN
+    t.after(() => {
+      if (priorCodex === undefined) delete process.env.TRIAGE_CODEX_BIN
+      else process.env.TRIAGE_CODEX_BIN = priorCodex
+      if (priorCursor === undefined) delete process.env.TRIAGE_CURSOR_BIN
+      else process.env.TRIAGE_CURSOR_BIN = priorCursor
+    })
+
+    process.env.TRIAGE_CODEX_BIN = codexCmd
+    const signal = new AbortController().signal
+    const codex = await connectAgent('codex', signal)
+    t.after(() => codex.close())
+    assert.match(
+      await codex.request('', '', () => {})('default', signal, () => {}),
+      /"note"/,
+    )
+
+    process.env.TRIAGE_CURSOR_BIN = cursorCmd
+    const cursor = await connectAgent('cursor', signal)
+    t.after(() => cursor.close())
+    assert.match(
+      await cursor.request('', '', () => {})('default', signal, () => {}),
+      /"note"/,
+    )
+  },
+)
