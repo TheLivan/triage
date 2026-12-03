@@ -181,7 +181,7 @@ export function renderDetail(
         'reason',
         answerVerdict === 'unsure'
           ? `${russian ? 'Чего не хватает' : 'What is missing'}: ${row.answer.reason}`
-          : `${russian ? 'Почему' : 'Why'}: ${row.answer.reason}`,
+          : row.answer.reason,
       ),
     )
     nodes.push(block)
