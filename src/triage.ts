@@ -149,6 +149,7 @@ export async function runTriage({
     }
   }
   let fatalError: FatalError | undefined
+  // Main aborts via AcpClient.onClose before pending calls reject; keep fatalError for direct callers.
   const stopOnFatal = (error: unknown) => {
     if (signal.aborted) return true
     if (error instanceof FatalError) {
