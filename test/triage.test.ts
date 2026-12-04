@@ -28,6 +28,8 @@ import {
   triageInstructions,
 } from '../src/prompts.ts'
 import {
+  FatalError,
+  promptTimeout,
   runTriage,
   type AnswerRequest,
   type RunEstimate,
@@ -1120,4 +1122,146 @@ test('V6022 distinguishes an ignored constructor argument from a supported behav
   assert.match(used, /Candidate caller .*Use.java/)
   assert.match(used, /new Builder\(1, custom\)/)
   assert.doesNotMatch(used, /No matching direct constructor call/)
+})
+
+test('stops the run immediately and preserves done rows on a fatal connection error', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'triage-run-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  await writeFile(join(root, 'main.cpp'), 'line\n'.repeat(20))
+  const rows = runRows(
+    Array.from({ length: 15 }, (_, i) => ({ message: `W${i + 1}` })),
+  )
+  const controller = new AbortController()
+  let calls = 0
+  const request: AnswerRequest = async (prompt) => {
+    calls++
+    if (calls === 2) throw new FatalError('ACP process exited (1).')
+    const ids = [...prompt.matchAll(/^### id=(\d+)$/gm)].map((m) =>
+      Number(m[1]),
+    )
+    return JSON.stringify(
+      ids.map((id) => ({
+        id,
+        verdict: 'note',
+        confidence: 'high',
+        reason: `W${id} is fine.`,
+      })),
+    )
+  }
+
+  await assert.rejects(
+    runTriage({
+      request,
+      rows,
+      root,
+      diagnostics,
+      concurrency: 1,
+      signal: controller.signal,
+      abort: () => controller.abort(),
+      onRow: () => {},
+      onUsage: () => {},
+      estimate: async () => ({ limits: [] }),
+      confirm: async () => true,
+    }),
+    (error: unknown) =>
+      error instanceof FatalError &&
+      /ACP process exited \(1\)/.test(error.message),
+  )
+
+  assert.equal(calls, 2)
+  assert.equal(controller.signal.aborted, true)
+  assert.deepEqual(
+    rows.map((row) => row.status),
+    ['done', 'done', 'done', 'done', 'done', ...Array(10).fill('stopped')],
+  )
+})
+
+test('stops the run when a single-warning fallback hits a fatal connection error', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'triage-run-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  await writeFile(join(root, 'main.cpp'), 'line\n'.repeat(10))
+  const rows = runRows(
+    Array.from({ length: 7 }, (_, i) => ({ message: `W${i + 1}` })),
+  )
+  const controller = new AbortController()
+  let calls = 0
+  const request: AnswerRequest = async (prompt) => {
+    calls++
+    if (prompt.startsWith('Triage each warning')) throw timeoutError()
+    const message = /^Message: (W\d+)$/m.exec(prompt)?.[1]
+    if (message === 'W2')
+      throw new FatalError('Agent did not finish the cancelled prompt.')
+    return JSON.stringify({
+      verdict: 'note',
+      confidence: 'high',
+      reason: `${message} is fine.`,
+    })
+  }
+
+  await assert.rejects(
+    runTriage({
+      request,
+      rows,
+      root,
+      diagnostics,
+      concurrency: 1,
+      signal: controller.signal,
+      abort: () => controller.abort(),
+      onRow: () => {},
+      onUsage: () => {},
+      estimate: async () => assert.fail('Unexpected estimate'),
+      confirm: async () => assert.fail('Unexpected confirm'),
+    }),
+    /did not finish the cancelled prompt/,
+  )
+
+  assert.equal(calls, 3)
+  assert.deepEqual(
+    rows.map((row) => row.status),
+    ['done', 'stopped', 'stopped', 'stopped', 'stopped', 'stopped', 'stopped'],
+  )
+})
+
+test('scales batch and single prompt timeouts with the selected effort', async (t) => {
+  assert.equal(promptTimeout(1), 60_000)
+  assert.equal(promptTimeout(5), 140_000)
+  assert.equal(promptTimeout(1, 'low'), 60_000)
+  assert.equal(promptTimeout(5, 'low'), 140_000)
+  assert.equal(promptTimeout(1, 'medium'), 90_000)
+  assert.equal(promptTimeout(5, 'medium'), 210_000)
+  assert.equal(promptTimeout(1, 'high'), 120_000)
+  assert.equal(promptTimeout(5, 'high'), 280_000)
+  assert.equal(promptTimeout(1, 'xhigh'), 180_000)
+  assert.equal(promptTimeout(5, 'xhigh'), 420_000)
+  assert.equal(promptTimeout(1, 'extra_high'), 180_000)
+  assert.equal(promptTimeout(1, 'max'), 180_000)
+
+  const root = await mkdtemp(join(tmpdir(), 'triage-run-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  await writeFile(join(root, 'main.cpp'), 'one\ntwo\n')
+  const rows = runRows([{ message: 'W1' }, { message: 'W2' }])
+  const timeouts: (number | undefined)[] = []
+  await runTriage({
+    rows,
+    root,
+    diagnostics,
+    effort: 'high',
+    concurrency: 1,
+    signal: new AbortController().signal,
+    abort: () => {},
+    onRow: () => {},
+    onUsage: () => {},
+    estimate: async () => ({ limits: [] }),
+    confirm: async () => true,
+    request: async (prompt, _signal, _onUsage, timeout) => {
+      timeouts.push(timeout)
+      if (prompt.startsWith('Triage each warning')) throw timeoutError()
+      return JSON.stringify({
+        verdict: 'note',
+        confidence: 'high',
+        reason: 'Fine.',
+      })
+    },
+  })
+  assert.deepEqual(timeouts, [160_000, 120_000, 120_000])
 })
