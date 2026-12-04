@@ -802,7 +802,7 @@ test('Windows launch resolution handles Codex npm shims, Cursor versions, and ov
 
 test(
   'connectAgent launches Codex and Cursor Windows shims without a shell',
-  { skip: process.platform !== 'win32' },
+  { skip: process.platform !== 'win32', timeout: 15_000 },
   async (t) => {
     const root = await mkdtemp(join(tmpdir(), 'triage-win-live-'))
     t.after(() =>
@@ -851,14 +851,15 @@ test(
       else process.env.TRIAGE_CURSOR_BIN = priorCursor
     })
 
+    const signal = AbortSignal.timeout(10_000)
     process.env.TRIAGE_CODEX_BIN = codexCmd
-    const signal = new AbortController().signal
     const codex = await connectAgent('codex', signal)
     t.after(() => codex.close())
     assert.match(
       await codex.request('', '', () => {})('default', signal, () => {}),
       /"note"/,
     )
+    codex.close()
 
     process.env.TRIAGE_CURSOR_BIN = cursorCmd
     const cursor = await connectAgent('cursor', signal)
@@ -867,5 +868,6 @@ test(
       await cursor.request('', '', () => {})('default', signal, () => {}),
       /"note"/,
     )
+    cursor.close()
   },
 )
